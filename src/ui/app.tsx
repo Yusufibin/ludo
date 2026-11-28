@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Color, COLORS, DEFAULT_RULES, Difficulty, GameConfig, HouseRules, Personality, PlayerConfig, FINISH } from '../core';
 import { PERSONALITY_LABEL } from '../ai/bot';
 import { COLOR_LABEL, Game, UIState } from '../game/game';
@@ -9,6 +9,7 @@ import { AMBIANCES, AmbianceId } from '../render/ambiance';
 import { PIGMENTS } from '../render/textures';
 import { haptics } from '../platform/device';
 import { arSupported, startAR, ARSession } from '../render/ar';
+import { cachedMenuPhoto, photoSupported, renderMenuPhoto, renderPhoto } from '../render/photo';
 
 type Screen = 'home' | 'setup' | 'online' | 'settings' | 'game';
 
@@ -396,27 +397,94 @@ function Die(p: { value: number | null }) {
   );
 }
 
+/** Partage d'un fichier (Web Share) ou, à défaut, téléchargement. */
+async function shareFile(blob: Blob, name: string, title: string) {
+  const file = new File([blob], name, { type: blob.type });
+  const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+  if (nav.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title });
+      return;
+    } catch {
+      /* annulé */
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+}
+
+/**
+ * Fond du menu par lancer de rayons (palier haut seulement) : calculé une fois quand le menu est
+ * affiché et l'environnement photographié chargé, puis gardé en cache ; annulé en quittant le menu.
+ */
+function useMenuPhoto(game: Game, active: boolean): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!active) {
+      setUrl(null);
+      return;
+    }
+    const st = game.stage;
+    if (st.quality.tier !== 'high' || !photoSupported()) return;
+    const ctl = new AbortController();
+    let timer = 0;
+    const show = (u: string | null) => (ctl.signal.aborted ? u && URL.revokeObjectURL(u) : setUrl(u));
+    const render = () => {
+      if (ctl.signal.aborted) return;
+      if (!st.photoReady) {
+        timer = window.setTimeout(render, 1500);
+        return;
+      }
+      renderMenuPhoto(st, ctl.signal)
+        .then(show)
+        .catch((e) => e?.name !== 'AbortError' && console.warn('Fond du menu par lancer de rayons indisponible', e));
+    };
+    // Photo en cache tout de suite ; sinon le calcul, une fois le menu affiché et l'environnement chargé.
+    void cachedMenuPhoto(st).then((u) => (u ? show(u) : void (timer = window.setTimeout(render, 1500))));
+    return () => {
+      ctl.abort();
+      clearTimeout(timer);
+    };
+  }, [active]);
+  useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
+  return url;
+}
+
 function EndScreen(p: { game: Game; ui: UIState; onMenu: () => void; onAgain: () => void }) {
   const s = p.ui.state!;
   const [busy, setBusy] = useState(false);
   const [video, setVideo] = useState<Blob | null>(null);
+  const [photo, setPhoto] = useState<{ blob: Blob; url: string } | null>(null);
+  const [photoProgress, setPhotoProgress] = useState<number | null>(null);
+  const canPhoto = useMemo(() => photoSupported() && p.game.stage.photoReady, []);
+  useEffect(() => () => void (photo && URL.revokeObjectURL(photo.url)), [photo]);
   const share = async () => {
     if (!video) return;
     const ext = video.type.includes('mp4') ? 'mp4' : 'webm';
-    const file = new File([video], `ludo-meilleur-moment.${ext}`, { type: video.type });
-    const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
-    if (nav.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: 'Ludo : la plus belle capture' });
-        return;
-      } catch {
-        /* annulé */
-      }
+    await shareFile(video, `ludo-meilleur-moment.${ext}`, 'Ludo : la plus belle capture');
+  };
+  /** Photo de la position finale par lancer de rayons : 12 s au plus, jusqu'à 256 échantillons. */
+  const takePhoto = async () => {
+    const c = p.game.stage.canvas;
+    const scale = Math.min(2, window.devicePixelRatio || 1, 1600 / Math.max(c.clientWidth, c.clientHeight));
+    setPhotoProgress(0);
+    try {
+      const blob = await renderPhoto(p.game.stage, {
+        width: Math.round(c.clientWidth * scale),
+        height: Math.round(c.clientHeight * scale),
+        samples: 256,
+        minSamples: 32,
+        budgetMs: 12000,
+        onProgress: setPhotoProgress,
+      });
+      setPhoto({ blob, url: URL.createObjectURL(blob) });
+    } catch (e) {
+      console.warn('Photo impossible', e);
+    } finally {
+      setPhotoProgress(null);
     }
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(file);
-    a.download = file.name;
-    a.click();
   };
   return (
     <div class="panel end">
@@ -450,6 +518,17 @@ function EndScreen(p: { game: Game; ui: UIState; onMenu: () => void; onAgain: ()
             {busy ? 'Replay…' : 'Revoir le meilleur moment'}
           </button>
           {video && <button onClick={share}>Partager la vidéo</button>}
+        </div>
+      )}
+      {canPhoto && (
+        <div class="actions">
+          {photo && <img class="photo-preview" src={photo.url} alt="Photo de la position finale" />}
+          {!photo && (
+            <button disabled={photoProgress !== null} onClick={takePhoto}>
+              {photoProgress === null ? 'Photo de la partie' : `Photo… ${Math.round(photoProgress * 100)} %`}
+            </button>
+          )}
+          {photo && <button onClick={() => shareFile(photo.blob, 'ludo-partie.jpg', 'Ludo : fin de partie')}>Partager la photo</button>}
         </div>
       )}
       <div class="actions">
@@ -642,35 +721,39 @@ function App(p: Props) {
   }, [!!ui?.state]);
 
   const inGame = screen === 'game' && ui?.state;
+  const menuBg = useMenuPhoto(p.game, screen === 'home' && !ui?.state);
   return (
-    <div class={'app ' + (inGame ? 'ingame' : 'menu')}>
-      {screen === 'home' && (
-        <Home
-          game={p.game}
-          go={go}
-          setLocal={setLocal}
-          quick={quick}
-          setQuick={setQuick}
-          onResume={() => {
-            if (p.game.resume()) setScreen('game');
-          }}
-        />
-      )}
-      {screen === 'setup' && <Setup local={local} quick={quick} settings={settings} onSettings={onSettings} onStart={(c) => startGame(c, local)} back={() => setScreen('home')} />}
-      {screen === 'online' && ui && <Online game={p.game} ui={ui} settings={settings} onSettings={onSettings} back={() => setScreen('home')} />}
-      {screen === 'settings' && <SettingsScreen settings={settings} onSettings={onSettings} back={() => setScreen(prev === 'settings' ? 'home' : prev)} tier={{ low: 'Bas', medium: 'Moyen', high: 'Haut' }[tier]} />}
-      {inGame && ui && (
-        <Hud
-          game={p.game}
-          ui={ui}
-          settings={settings}
-          ar={ar}
-          onMenu={menu}
-          onSettings={() => go('settings')}
-          onAgain={() => lastCfg && startGame(lastCfg.cfg, lastCfg.local)}
-        />
-      )}
-    </div>
+    <>
+      {menuBg && <img class="menu-photo" src={menuBg} alt="" />}
+      <div class={'app ' + (inGame ? 'ingame' : 'menu')}>
+        {screen === 'home' && (
+          <Home
+            game={p.game}
+            go={go}
+            setLocal={setLocal}
+            quick={quick}
+            setQuick={setQuick}
+            onResume={() => {
+              if (p.game.resume()) setScreen('game');
+            }}
+          />
+        )}
+        {screen === 'setup' && <Setup local={local} quick={quick} settings={settings} onSettings={onSettings} onStart={(c) => startGame(c, local)} back={() => setScreen('home')} />}
+        {screen === 'online' && ui && <Online game={p.game} ui={ui} settings={settings} onSettings={onSettings} back={() => setScreen('home')} />}
+        {screen === 'settings' && <SettingsScreen settings={settings} onSettings={onSettings} back={() => setScreen(prev === 'settings' ? 'home' : prev)} tier={{ low: 'Bas', medium: 'Moyen', high: 'Haut' }[tier]} />}
+        {inGame && ui && (
+          <Hud
+            game={p.game}
+            ui={ui}
+            settings={settings}
+            ar={ar}
+            onMenu={menu}
+            onSettings={() => go('settings')}
+            onAgain={() => lastCfg && startGame(lastCfg.cfg, lastCfg.local)}
+          />
+        )}
+      </div>
+    </>
   );
 }
 

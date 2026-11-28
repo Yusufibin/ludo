@@ -120,3 +120,8 @@ select, input.name, input.code-input { font: inherit; color: var(--text); backgr
 .msg.err { color: var(--danger); }
 /* À plat, le menu va en bas au centre, entre les deux coins du bas, loin des messages des coins du haut. */
 .hud.flat .top { position: absolute; top: auto; left: 50%; bottom: calc(10px + var(--safe-b)); transform: translateX(-50%); padding: 0; }
+
+/* Images par lancer de rayons : fond du menu (sous le dégradé du menu) et photo de fin de partie. */
+.menu-photo { position: fixed; inset: 0; width: 100vw; height: 100dvh; object-fit: cover; pointer-events: none; animation: photo-in .9s ease both; }
+@keyframes photo-in { from { opacity: 0; } to { opacity: 1; } }
+.photo-preview { width: 100%; max-height: 38dvh; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); }

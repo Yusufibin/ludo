@@ -20,6 +20,8 @@
     "@dimforge/rapier3d-deterministic-compat": "^0.21.0",
     "preact": "^11.2.0",
     "three": "^0.187.0",
+    "three-gpu-pathtracer": "^0.0.28",
+    "three-mesh-bvh": "^0.10.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {

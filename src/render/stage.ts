@@ -131,6 +131,8 @@ export class Stage {
   /** Éclairage indirect précalculé (Blender), partagé par la table et le feutre de la piste. */
   private bakedAO: THREE.DataTexture | null = null;
   private bakedAOImage: HTMLImageElement | null = null;
+  /** Environnement photographié d'origine (équirectangulaire) : requis par le lancer de rayons. */
+  private hdrEquirect: THREE.DataTexture | null = null;
   private pawnClearcoat: THREE.Texture | null = null;
   /** Petites différences d'un pion à l'autre (tournage à la main) : échelle, orientation, teinte, décalage. */
   private pawnJitter = new Map<string, { sx: number; sy: number; yaw: THREE.Quaternion; dx: number; dz: number; tint: number }>();
@@ -277,6 +279,7 @@ export class Stage {
     const env = buildEnvironmentFromHDR(this.renderer, hdr);
     this.envTex?.dispose();
     this.envTex = env;
+    this.hdrEquirect = hdr;
     const { dir, color, avgLum } = dominantLight(hdr);
     const [fx, fy, fz] = def.key.from;
     const want = Math.atan2(-fz, fx);
@@ -1300,6 +1303,79 @@ export class Stage {
       }
     }
     return best;
+  }
+
+  // ---------------------------------------------------------------- photo (lancer de rayons)
+
+  /**
+   * Copie de la scène pour le lancer de rayons (three-gpu-pathtracer) : objets opaques visibles,
+   * pions instanciés dépliés en maillages (avec leur teinte propre), lumière principale et
+   * environnement photographié équirectangulaire. Les décalques (ombres de contact, halos,
+   * pions fantômes, auréole) sont omis : les ombres y sont calculées pour de vrai.
+   * Renvoie null tant que l'environnement photographié n'est pas chargé.
+   */
+  buildPhotoScene(aspect: number): { scene: THREE.Scene; camera: THREE.PerspectiveCamera } | null {
+    if (!this.hdrEquirect || this.xrActive) return null;
+    const scene = new THREE.Scene();
+    scene.environment = this.hdrEquirect;
+    scene.environmentRotation.copy(this.scene.environmentRotation);
+    scene.environmentIntensity = this.scene.environmentIntensity;
+    scene.background = this.hdrEquirect;
+    scene.backgroundRotation.copy(this.scene.backgroundRotation);
+    scene.backgroundBlurriness = this.scene.backgroundBlurriness;
+    scene.backgroundIntensity = this.scene.backgroundIntensity;
+    this.scene.updateMatrixWorld(true);
+    const place = (o: THREE.Object3D, m: THREE.Matrix4) => {
+      o.matrixAutoUpdate = false;
+      o.matrix.copy(m);
+      scene.add(o);
+    };
+    const m = new THREE.Matrix4();
+    const c = new THREE.Color();
+    this.world.traverseVisible((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.Material;
+      if (Array.isArray(mat) || mat.transparent) return;
+      const im = o as THREE.InstancedMesh;
+      if (im.isInstancedMesh) {
+        for (let i = 0; i < im.count; i++) {
+          im.getMatrixAt(i, m);
+          let instMat = mat;
+          if (im.instanceColor) {
+            im.getColorAt(i, c);
+            instMat = (mat as THREE.MeshPhysicalMaterial).clone();
+            instMat.userData.photoCopy = true;
+            (instMat as THREE.MeshPhysicalMaterial).color.multiply(c);
+          }
+          place(new THREE.Mesh(im.geometry, instMat), m.premultiply(im.matrixWorld));
+        }
+      } else place(new THREE.Mesh(mesh.geometry, mat), mesh.matrixWorld.clone());
+    });
+    if (this.key) {
+      const k = this.key.clone();
+      k.position.setFromMatrixPosition(this.key.matrixWorld);
+      k.target = new THREE.Object3D();
+      k.target.position.setFromMatrixPosition(this.key.target.matrixWorld);
+      scene.add(k, k.target);
+    }
+    const camera = this.camera.clone();
+    camera.aspect = aspect;
+    camera.updateProjectionMatrix();
+    return { scene, camera };
+  }
+
+  /** Prêt pour le lancer de rayons (environnement photographié chargé). */
+  get photoReady() {
+    return !!this.hdrEquirect && !this.xrActive;
+  }
+
+  /** Empreinte de ce que montre la scène (pions, orientation du plateau) pour le cache des photos. */
+  layoutSignature(): string {
+    let h = 2166136261;
+    const str = this.pawns.map((p) => `${p.color}${p.index}:${p.pos.x.toFixed(1)},${p.pos.z.toFixed(1)}`).join('|') + '|' + this.boardAngle.toFixed(2) + '|' + this.quality.tier;
+    for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
+    return (h >>> 0).toString(36);
   }
 
   get dieObject() {

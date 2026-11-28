@@ -10,7 +10,7 @@ export default defineConfig({
       output: {
         manualChunks(id: string) {
           if (id.includes('rapier')) return 'physics';
-          if (id.includes('node_modules/three')) return 'three';
+          if (id.includes('node_modules/three/')) return 'three';
         },
       },
     },
