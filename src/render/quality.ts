@@ -53,6 +53,21 @@ export const TIERS: Record<Tier, QualitySettings> = {
 
 export const TIER_ORDER: Tier[] = ['low', 'medium', 'high'];
 
+/** iPhone et iPad (y compris iPadOS qui se présente comme un Mac tactile). */
+export function isIOS(nav: { userAgent: string; platform?: string; maxTouchPoints?: number } | undefined = globalThis.navigator): boolean {
+  if (!nav) return false;
+  return /iP(hone|od|ad)/.test(nav.userAgent) || (nav.platform === 'MacIntel' && (nav.maxTouchPoints ?? 0) > 1);
+}
+
+/**
+ * Plafonds propres à l'appareil. Safari ferme l'onglet au-delà de sa limite de mémoire : sur iPhone,
+ * la texture du plateau reste à 2048 px (environ 22 Mo avec mipmaps au lieu de 90 Mo en 4096 px),
+ * en attendant la mesure de mémoire sur le panel de téléphones.
+ */
+export function forDevice(q: QualitySettings, ios = isIOS()): QualitySettings {
+  return ios ? { ...q, boardTexture: Math.min(q.boardTexture, 2048) } : q;
+}
+
 /** Réglages effectifs : le palier fixe le plafond, l'utilisateur peut couper chaque effet. */
 export function withEffects(q: QualitySettings, e: EffectToggles): QualitySettings {
   return {

@@ -17,9 +17,9 @@ import { gridPosition } from '../core/board';
 import type { Impact, ThrowResult } from '../physics/dice';
 import { Animator, ease } from './animator';
 import { AMBIANCES, AmbianceDef, AmbianceId, buildEnvironment, buildEnvironmentFromHDR, makeLamp } from './ambiance';
-import { dominantLight, loadBakedLighting, loadHDR, loadScans, loadTable, Scans } from './assets';
+import { dominantLight, halfFloatCopy, loadBakedLighting, loadHDR, loadScans, loadTable, Scans } from './assets';
 import { mulberry32 } from '../core/rng';
-import { ALL_EFFECTS, EffectToggles, FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS, withEffects } from './quality';
+import { ALL_EFFECTS, EffectToggles, forDevice, FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS, withEffects } from './quality';
 import {
   makeBoard,
   makeDie,
@@ -276,7 +276,10 @@ export class Stage {
    * restent cohérents. La lumière principale prend la couleur mesurée de cette source.
    */
   private applyHDR(def: AmbianceDef, hdr: THREE.DataTexture) {
-    const env = buildEnvironmentFromHDR(this.renderer, hdr);
+    // La carte graphique reçoit une copie en demi-flottants, libérée sitôt l'environnement préfiltré.
+    const gpuHdr = halfFloatCopy(hdr);
+    const env = buildEnvironmentFromHDR(this.renderer, gpuHdr);
+    gpuHdr.dispose();
     this.envTex?.dispose();
     this.envTex = env;
     this.hdrEquirect = hdr;
@@ -329,7 +332,7 @@ export class Stage {
 
   applyQuality(tier: Tier, initial = false) {
     const prevTier = this.quality.tier;
-    const q = (this.quality = withEffects(TIERS[tier], this.effects));
+    const q = (this.quality = forDevice(withEffects(TIERS[tier], this.effects)));
     this.pixelRatioScale = 1;
     const shadowType = q.shadows === 'soft' ? THREE.VSMShadowMap : q.shadows === 'pcf' ? THREE.PCFShadowMap : THREE.BasicShadowMap;
     if (this.renderer.shadowMap.type !== shadowType) {

@@ -1,0 +1,27 @@
+# Vérifications à chaque envoi : types, tests (règles, bots, physique, salon en ligne, formes), build.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Types
+        run: npx tsc -p . --noEmit
+      - name: Tests
+        run: npx vitest run
+      - name: Build de production
+        run: npx vite build

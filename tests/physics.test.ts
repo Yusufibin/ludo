@@ -68,3 +68,25 @@ describe('dé physique', () => {
     expect(pushed).toBeGreaterThan(0);
   }, 60000);
 });
+
+describe('lancer en ligne divergent', () => {
+  it('réoriente le dé sur la valeur du serveur sans changer la trajectoire', async () => {
+    const { forceThrowValue } = await import('../src/physics/faces');
+    const tray: Tray = { cx: 0, cz: 31, halfX: 15, halfZ: 7, floorY: 0.6, wallHeight: 2.4, floor: 'felt' };
+    const res = simulateThrow({ seed: 7, dirX: 0.1, dirZ: -1, power: 0.8 }, tray);
+    for (let v = 1; v <= 6; v++) {
+      const forced = forceThrowValue(res, v);
+      const k = (forced.frameCount - 1) * 7;
+      const q = { x: forced.frames[k + 3], y: forced.frames[k + 4], z: forced.frames[k + 5], w: forced.frames[k + 6] };
+      expect(readTopFace(q).value).toBe(v);
+      expect(readTopFace(q).flatness).toBeGreaterThan(0.99);
+      expect(forced.value).toBe(v);
+      // Positions inchangées, quaternions toujours unitaires.
+      for (let i = 0; i < forced.frameCount; i += 17) {
+        for (let c = 0; c < 3; c++) expect(forced.frames[i * 7 + c]).toBe(res.frames[i * 7 + c]);
+        const n = Math.hypot(forced.frames[i * 7 + 3], forced.frames[i * 7 + 4], forced.frames[i * 7 + 5], forced.frames[i * 7 + 6]);
+        expect(n).toBeCloseTo(1, 5);
+      }
+    }
+  });
+});

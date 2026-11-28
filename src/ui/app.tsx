@@ -359,6 +359,15 @@ function SettingsScreen(p: { settings: Settings; onSettings: (s: Settings) => vo
           Durée médiane : {m.medianNormalMin !== null ? m.medianNormalMin.toFixed(0) + ' min' : '–'} (normale), {m.medianQuickMin !== null ? m.medianQuickMin.toFixed(0) + ' min' : '–'} (rapide)
         </p>
       </div>
+      <small class="note">
+        <a href={import.meta.env.BASE_URL + 'licenses.txt'} target="_blank" rel="noopener">
+          Licences des logiciels
+        </a>{' '}
+        ·{' '}
+        <a href={import.meta.env.BASE_URL + 'assets/CREDITS.md'} target="_blank" rel="noopener">
+          Crédits des textures et des sons (CC0)
+        </a>
+      </small>
     </div>
   );
 }
