@@ -1,5 +1,5 @@
 import type { AmbianceId } from '../render/ambiance';
-import type { Tier } from '../render/quality';
+import { ALL_EFFECTS, type EffectToggles, type Tier } from '../render/quality';
 import { storage } from '../platform/device';
 
 export interface Settings {
@@ -18,6 +18,8 @@ export interface Settings {
   ambiance: AmbianceId;
   flatMode: boolean;
   playerName: string;
+  /** Effets du palier haut : chacun peut être coupé. */
+  effects: EffectToggles;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -36,10 +38,12 @@ export const DEFAULT_SETTINGS: Settings = {
   ambiance: 'salon',
   flatMode: false,
   playerName: 'Moi',
+  effects: { ...ALL_EFFECTS },
 };
 
 export function loadSettings(): Settings {
-  return { ...DEFAULT_SETTINGS, ...storage.get<Partial<Settings>>('settings', {}) };
+  const saved = storage.get<Partial<Settings>>('settings', {});
+  return { ...DEFAULT_SETTINGS, ...saved, effects: { ...ALL_EFFECTS, ...saved.effects } };
 }
 
 export function saveSettings(s: Settings) {

@@ -80,6 +80,11 @@ export function loadScans(): Promise<Scans> {
   });
 }
 
+/** Éclairage indirect précalculé dans Blender (table et feutre de la piste). */
+export function loadBakedLighting(): Promise<HTMLImageElement> {
+  return loadImage('ao_table');
+}
+
 export type TableKind = 'linen' | 'wood' | 'darkwood';
 const TABLE_FILES: Record<TableKind, { prefix: string; tileCm: number }> = {
   linen: { prefix: 'linen', tileCm: 38 },
@@ -110,6 +115,26 @@ export function loadHDR(id: string): Promise<THREE.DataTexture> {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     return tex;
   });
+}
+
+/**
+ * Copie en demi-flottants d'un HDR lu en float32, pour la carte graphique : le filtrage linéaire
+ * des textures float32 est facultatif (OES_texture_float_linear, absent sur iPhone) alors que celui
+ * des demi-flottants est garanti en WebGL2. Moitié moins de mémoire graphique aussi.
+ * Le float32 reste côté processeur pour mesurer la source de lumière (dominantLight).
+ */
+export function halfFloatCopy(hdr: THREE.DataTexture): THREE.DataTexture {
+  const { width, height, data } = hdr.image as { width: number; height: number; data: Float32Array };
+  const half = new Uint16Array(data.length);
+  for (let i = 0; i < data.length; i++) half[i] = THREE.DataUtils.toHalfFloat(Math.min(data[i], 65000));
+  const t = new THREE.DataTexture(half, width, height, THREE.RGBAFormat, THREE.HalfFloatType); // HDRLoader : RGBA
+  t.colorSpace = hdr.colorSpace;
+  t.mapping = hdr.mapping;
+  t.flipY = hdr.flipY;
+  t.minFilter = t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = false;
+  t.needsUpdate = true;
+  return t;
 }
 
 /** Texture three.js à partir d'une image déjà chargée. */

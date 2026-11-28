@@ -79,39 +79,8 @@ export function initPhysics(): Promise<void> {
   return ready;
 }
 
-/** Normales locales des faces et leur valeur. Faces opposées : total 7. */
-export const FACES: { n: [number, number, number]; value: number }[] = [
-  { n: [0, 1, 0], value: 1 },
-  { n: [0, -1, 0], value: 6 },
-  { n: [1, 0, 0], value: 2 },
-  { n: [-1, 0, 0], value: 5 },
-  { n: [0, 0, 1], value: 3 },
-  { n: [0, 0, -1], value: 4 },
-];
-
-function rotate(q: { x: number; y: number; z: number; w: number }, v: [number, number, number]): [number, number, number] {
-  const [vx, vy, vz] = v;
-  const { x, y, z, w } = q;
-  const ix = w * vx + y * vz - z * vy;
-  const iy = w * vy + z * vx - x * vz;
-  const iz = w * vz + x * vy - y * vx;
-  const iw = -x * vx - y * vy - z * vz;
-  return [ix * w + iw * -x + iy * -z - iz * -y, iy * w + iw * -y + iz * -x - ix * -z, iz * w + iw * -z + ix * -y - iy * -x];
-}
-
-/** Face du dessus et « netteté » (1 = parfaitement à plat). */
-export function readTopFace(q: { x: number; y: number; z: number; w: number }): { value: number; flatness: number } {
-  let best = -2;
-  let value = 1;
-  for (const f of FACES) {
-    const up = rotate(q, f.n)[1];
-    if (up > best) {
-      best = up;
-      value = f.value;
-    }
-  }
-  return { value, flatness: best };
-}
+export { FACES, readTopFace, forceThrowValue } from './faces';
+import { readTopFace, rotate } from './faces';
 
 function quantize(x: number) {
   return Math.round(x * 1000) / 1000;

@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/rng';
 import { BASE_CORNER, HOME_CELLS, SAFE_INDICES, START_INDEX, TRACK_CELLS } from '../core/board';
 import { BOARD_SIZE, CELL } from '../core/layout';
+import { diePips } from './shapes';
 import { Color, COLORS } from '../core/types';
 import type { Scans } from './assets';
 
@@ -685,14 +686,11 @@ export function makeFeltMaps(size: number, color: string): { map: THREE.Texture;
 export function makeDiceMaps(
   face: number,
   imperf: HTMLImageElement | null = null,
-): { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture; clearcoatRoughnessMap: THREE.Texture | null } {
+): { map: THREE.Texture; roughnessMap: THREE.Texture; clearcoatRoughnessMap: THREE.Texture | null } {
   const [c, ctx] = makeCanvas(face * 3, face * 2);
-  const [hc, hctx] = makeCanvas(face * 3, face * 2);
   const [rc, rctx] = makeCanvas(face * 3, face * 2);
   ctx.fillStyle = '#efe6d2';
   ctx.fillRect(0, 0, c.width, c.height);
-  hctx.fillStyle = '#808080';
-  hctx.fillRect(0, 0, c.width, c.height);
   rctx.fillStyle = 'rgb(0,70,0)';
   rctx.fillRect(0, 0, c.width, c.height);
   const rng = mulberry32(9);
@@ -703,14 +701,8 @@ export function makeDiceMaps(
     ctx.arc(rng() * c.width, rng() * c.height, rng() * face * 0.02, 0, Math.PI * 2);
     ctx.fill();
   }
-  const pips: Record<number, [number, number][]> = {
-    1: [[0.5, 0.5]],
-    2: [[0.27, 0.27], [0.73, 0.73]],
-    3: [[0.27, 0.27], [0.5, 0.5], [0.73, 0.73]],
-    4: [[0.27, 0.27], [0.73, 0.27], [0.27, 0.73], [0.73, 0.73]],
-    5: [[0.27, 0.27], [0.73, 0.27], [0.5, 0.5], [0.27, 0.73], [0.73, 0.73]],
-    6: [[0.27, 0.25], [0.73, 0.25], [0.27, 0.5], [0.73, 0.5], [0.27, 0.75], [0.73, 0.75]],
-  };
+  // Les points sont creusés dans la géométrie (shapes.ts) : la texture n'y met que l'encre, aux mêmes places.
+  const pips = diePips();
   for (let v = 1; v <= 6; v++) {
     const ox = ((v - 1) % 3) * face;
     const oy = Math.floor((v - 1) / 3) * face;
@@ -720,14 +712,11 @@ export function makeDiceMaps(
     edge.addColorStop(1, 'rgba(120,100,70,0.16)');
     ctx.fillStyle = edge;
     ctx.fillRect(ox, oy, face, face);
-    const r0 = face * (v === 1 ? 0.12 : 0.085);
-    for (const [px0, py0] of pips[v]) {
-      // Points percés et peints à la main : jamais parfaitement alignés ni identiques.
-      const px = px0 + (rng() - 0.5) * 0.022;
-      const py = py0 + (rng() - 0.5) * 0.022;
-      const r = r0 * (0.94 + rng() * 0.1);
-      const x = ox + px * face;
-      const y = oy + py * face;
+    for (const pip of pips[v]) {
+      // Points peints à la main : l'encre déborde à peine sur le bord de la cuvette.
+      const r = pip.r * face * 1.03;
+      const x = ox + pip.x * face;
+      const y = oy + pip.y * face;
       const g = ctx.createRadialGradient(x - r * 0.25, y - r * 0.25, r * 0.1, x, y, r);
       const ink = v === 1 ? ['#8a2a22', '#5a160f'] : ['#3a2c24', '#16100c'];
       g.addColorStop(0, ink[0]);
@@ -737,14 +726,6 @@ export function makeDiceMaps(
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
-      const hg = hctx.createRadialGradient(x, y, 0, x, y, r * 1.05);
-      hg.addColorStop(0, '#000');
-      hg.addColorStop(0.7, '#202020');
-      hg.addColorStop(1, '#808080');
-      hctx.fillStyle = hg;
-      hctx.beginPath();
-      hctx.arc(x, y, r * 1.05, 0, Math.PI * 2);
-      hctx.fill();
       rctx.fillStyle = 'rgb(0,150,0)';
       rctx.beginPath();
       rctx.arc(x, y, r, 0, Math.PI * 2);
@@ -761,7 +742,6 @@ export function makeDiceMaps(
   }
   return {
     map: toTexture(c, true),
-    normalMap: toTexture(heightToNormal(hc, 5), false),
     roughnessMap: toTexture(rc, false),
     clearcoatRoughnessMap: imperf ? toTexture(clearcoatDetail(imperf, { base: 0.05, fp: 0.35, sc: 0.25, du: 0.05 }, 512), false) : null,
   };

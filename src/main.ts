@@ -8,6 +8,7 @@ import { Gestures } from './input/gestures';
 import { tierFromBenchmark, Tier } from './render/quality';
 import { haptics, lowBattery } from './platform/device';
 import { metrics } from './game/metrics';
+import { renderPhoto, type PhotoOptions } from './render/photo';
 
 metrics.startSession();
 let settings = loadSettings();
@@ -26,6 +27,7 @@ async function effectiveTier(s: Settings): Promise<Tier> {
 function applySettings(s: Settings, prev: Settings | null) {
   // Le mode à plat ne s'applique qu'au passe-et-joue : géré par Game.syncFlat().
   stage.setOptions({ cinematic: s.cinematic, colorblind: s.colorblind, resinPawns: s.resinPawns });
+  stage.setEffects(s.effects);
   audio.setVolume(s.volume);
   audio.setMuted(s.muted);
   audio.ambienceVolume = s.ambienceVolume;
@@ -49,7 +51,7 @@ async function boot() {
 
   const game = new Game(stage, audio, settings);
   // Point d'entrée de test automatisé (?debug).
-  if (new URLSearchParams(location.search).has('debug')) Object.assign(window, { ludo: { game, stage } });
+  if (new URLSearchParams(location.search).has('debug')) Object.assign(window, { ludo: { game, stage, renderPhoto: (o: PhotoOptions) => renderPhoto(stage, o) } });
   mountUI(document.getElementById('ui')!, {
     game,
     settings,

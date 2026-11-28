@@ -22,6 +22,7 @@ import {
 } from '../core';
 import { chooseMove } from '../ai/bot';
 import type { ThrowInput, ThrowResult } from '../physics/dice';
+import { forceThrowValue } from '../physics/faces';
 import type { Stage } from '../render/stage';
 import type { AudioEngine } from '../audio/audio';
 import { haptics, keepScreenOn, storage } from '../platform/device';
@@ -666,8 +667,12 @@ export class Game {
         this.busy = true;
         this.emit();
         // Même graine et même geste : la physique déterministe redonne exactement le même lancer.
-        const res = await this.simulate(m.input);
-        if (res.value !== m.value) console.warn('Lancer divergent', res.value, m.value);
+        let res = await this.simulate(m.input);
+        if (res.value !== m.value) {
+          // Physique divergente sur cet appareil : le dé montre quand même la valeur du serveur.
+          console.warn('Lancer divergent, dé réorienté sur la valeur du serveur', res.value, m.value);
+          res = forceThrowValue(res, m.value);
+        }
         if (stale()) return;
         await this.stage.playThrow(res, before.config.rules.skillMode ? 'board' : 'world');
         if (before.config.rules.skillMode) {

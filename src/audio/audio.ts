@@ -17,6 +17,11 @@ export const SAMPLE_NAMES = [
 ] as const;
 type SampleName = (typeof SAMPLE_NAMES)[number];
 
+/** Format des enregistrements : Ogg Vorbis si le navigateur le lit, sinon AAC. */
+export function recordedExtension(canPlay = (t: string) => document.createElement('audio').canPlayType(t)): '.ogg' | '.m4a' {
+  return canPlay('audio/ogg; codecs="vorbis"') ? '.ogg' : '.m4a';
+}
+
 function rand(seed: number) {
   let s = seed;
   return () => {
@@ -154,21 +159,27 @@ export class AudioEngine {
     if (this.currentAmb) this.setAmbience(this.currentAmb, true);
   }
 
-  /** Remplace les sons synthétisés par de vrais enregistrements s'ils sont fournis. */
+  /**
+   * Remplace les sons synthétisés par de vrais enregistrements s'ils sont fournis
+   * (scripts/assets/build_audio.py). Ogg Vorbis par défaut, AAC (.m4a) pour les navigateurs
+   * qui ne décodent pas l'Ogg (Safari ancien). Un son qui échoue garde sa version synthétisée.
+   */
   private async loadRecorded() {
+    let names: string[];
     try {
       const res = await fetch(import.meta.env.BASE_URL + 'audio/manifest.json');
       if (!res.ok) return;
-      const names: string[] = await res.json();
-      await Promise.all(
-        names.map(async (n) => {
-          const r = await fetch(import.meta.env.BASE_URL + 'audio/' + n + '.ogg');
-          if (r.ok && this.ctx) this.samples[n] = await this.ctx.decodeAudioData(await r.arrayBuffer());
-        }),
-      );
+      names = await res.json();
     } catch {
-      /* pas d'enregistrements : on garde la synthèse */
+      return; // pas d'enregistrements : on garde la synthèse
     }
+    const ext = recordedExtension();
+    await Promise.allSettled(
+      names.map(async (n) => {
+        const r = await fetch(import.meta.env.BASE_URL + 'audio/' + n + ext);
+        if (r.ok && this.ctx) this.samples[n] = await this.ctx.decodeAudioData(await r.arrayBuffer());
+      }),
+    );
   }
 
   setVolume(v: number) {
