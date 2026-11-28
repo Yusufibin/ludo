@@ -10,6 +10,7 @@ import { PIGMENTS } from '../render/textures';
 import { haptics } from '../platform/device';
 import { arSupported, startAR, ARSession } from '../render/ar';
 import { cachedMenuPhoto, photoSupported, renderMenuPhoto, renderPhoto } from '../render/photo';
+import { INVITE_PARAM, inviteUrl, readInvite, withoutInvite } from '../net/invite';
 
 type Screen = 'home' | 'setup' | 'online' | 'settings' | 'game';
 
@@ -212,13 +213,22 @@ function Setup(p: { local: boolean; quick: boolean; settings: Settings; onSettin
   );
 }
 
-function Online(p: { game: Game; ui: UIState; settings: Settings; onSettings: (s: Settings) => void; back: () => void }) {
+function Online(p: { game: Game; ui: UIState; settings: Settings; onSettings: (s: Settings) => void; back: () => void; invite: string | null; dropInvite: () => void }) {
   const [code, setCode] = useState('');
   const [seats, setSeatsN] = useState(4);
   const [quick, setQuick] = useState(false);
   const [rules, setRules] = useState<HouseRules>({ ...DEFAULT_RULES });
+  const [shared, setShared] = useState<ShareResult | null>(null);
   const o = p.ui.online;
+  const nameField = (
+    <label class="row">
+      Votre nom
+      <input class="name" value={p.settings.playerName} maxLength={14} onInput={(e) => p.onSettings({ ...p.settings, playerName: (e.target as HTMLInputElement).value })} />
+    </label>
+  );
   if (o && !o.started) {
+    const link = inviteUrl(o.code, location.href);
+    const invite = async () => setShared(await shareLink(link, `Viens jouer au Ludo avec moi ! Salon ${o.code}`));
     return (
       <div class="panel scroll">
         <header>
@@ -227,8 +237,11 @@ function Online(p: { game: Game; ui: UIState; settings: Settings; onSettings: (s
           </button>
           <h2>Salon {o.code}</h2>
         </header>
-        <p class="sub">Partagez ce code avec vos amis.</p>
+        <p class="sub">Envoyez le lien à vos amis, ou donnez-leur le code.</p>
         <div class="code">{o.code}</div>
+        <button onClick={invite}>{canShare() ? 'Partager le lien d’invitation' : 'Copier le lien d’invitation'}</button>
+        {shared === 'copied' && <p class="sub">Lien copié : collez-le dans un message.</p>}
+        {shared === 'failed' && <input class="name invite-link" readOnly value={link} aria-label="Lien d’invitation" onFocus={(e) => (e.target as HTMLInputElement).select()} />}
         <div class="group">
           {o.seats.map((s) => (
             <div class="seat">
@@ -250,6 +263,29 @@ function Online(p: { game: Game; ui: UIState; settings: Settings; onSettings: (s
       </div>
     );
   }
+  if (p.invite) {
+    const inv = p.invite;
+    return (
+      <div class="panel scroll">
+        <header>
+          <button class="icon" onClick={() => (p.dropInvite(), p.back())} aria-label="Retour">
+            ‹
+          </button>
+          <h2>Invitation</h2>
+        </header>
+        <p class="sub">On vous invite dans le salon :</p>
+        <div class="code">{inv}</div>
+        {p.ui.error && <p class="error">{p.ui.error}</p>}
+        {nameField}
+        <button class="primary" onClick={() => p.game.connectOnline({ kind: 'join', code: inv })}>
+          Rejoindre la partie
+        </button>
+        <button class="ghost" onClick={p.dropInvite}>
+          Autres options en ligne
+        </button>
+      </div>
+    );
+  }
   return (
     <div class="panel scroll">
       <header>
@@ -259,10 +295,7 @@ function Online(p: { game: Game; ui: UIState; settings: Settings; onSettings: (s
         <h2>En ligne</h2>
       </header>
       {p.ui.error && <p class="error">{p.ui.error}</p>}
-      <label class="row">
-        Votre nom
-        <input class="name" value={p.settings.playerName} maxLength={14} onInput={(e) => p.onSettings({ ...p.settings, playerName: (e.target as HTMLInputElement).value })} />
-      </label>
+      {nameField}
       <div class="group">
         <h3>Rejoindre avec un code</h3>
         <div class="inline">
@@ -404,6 +437,34 @@ function Die(p: { value: number | null }) {
       ))}
     </span>
   );
+}
+
+type ShareResult = 'shared' | 'copied' | 'failed';
+const canShare = () => typeof navigator.share === 'function';
+
+/** Partage d'un lien (Web Share) ou, à défaut, copie dans le presse-papiers. */
+async function shareLink(url: string, text: string): Promise<ShareResult> {
+  if (canShare()) {
+    try {
+      await navigator.share({ title: 'Ludo', text, url });
+      return 'shared';
+    } catch (e) {
+      if ((e as DOMException).name === 'AbortError') return 'shared'; // fenêtre de partage fermée
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    return 'copied';
+  } catch {
+    return 'failed'; // page en http ou presse-papiers refusé : le lien est affiché pour une copie à la main
+  }
+}
+
+/** Code d'invitation de l'adresse d'ouverture (?salon=ABCDE), retiré de l'adresse aussitôt lu. */
+function takeInvite(): string | null {
+  const code = readInvite(location.href);
+  if (new URLSearchParams(location.search).has(INVITE_PARAM)) history.replaceState(history.state, '', withoutInvite(location.href));
+  return code;
 }
 
 /** Partage d'un fichier (Web Share) ou, à défaut, téléchargement. */
@@ -678,7 +739,8 @@ function Hud(p: { game: Game; ui: UIState; settings: Settings; onMenu: () => voi
 }
 
 function App(p: Props) {
-  const [screen, setScreen] = useState<Screen>('home');
+  const [invite, setInvite] = useState(takeInvite);
+  const [screen, setScreen] = useState<Screen>(invite ? 'online' : 'home');
   const [prev, setPrev] = useState<Screen>('home');
   const [ui, setUi] = useState<UIState | null>(null);
   const [local, setLocal] = useState(false);
@@ -696,6 +758,18 @@ function App(p: Props) {
   useEffect(() => {
     if (ui?.online?.started && screen !== 'game') setScreen('game');
   }, [ui?.online?.started]);
+  // Lien d'invitation vers un salon où l'on a déjà sa place (page rechargée, lien rouvert) : on la reprend.
+  useEffect(() => {
+    const sess = p.game.onlineSession();
+    if (invite && sess?.code === invite) {
+      setInvite(null);
+      void p.game.connectOnline({ kind: 'rejoin', ...sess });
+    }
+  }, []);
+  // Une fois dans un salon, l'invitation est consommée.
+  useEffect(() => {
+    if (ui?.online) setInvite(null);
+  }, [!!ui?.online]);
   // Réglages ouverts en cours de partie : la partie attend.
   useEffect(() => {
     if (screen === 'settings' && p.game.state) p.game.setPaused(true);
@@ -748,7 +822,7 @@ function App(p: Props) {
           />
         )}
         {screen === 'setup' && <Setup local={local} quick={quick} settings={settings} onSettings={onSettings} onStart={(c) => startGame(c, local)} back={() => setScreen('home')} />}
-        {screen === 'online' && ui && <Online game={p.game} ui={ui} settings={settings} onSettings={onSettings} back={() => setScreen('home')} />}
+        {screen === 'online' && ui && <Online game={p.game} ui={ui} settings={settings} onSettings={onSettings} back={() => setScreen('home')} invite={invite} dropInvite={() => setInvite(null)} />}
         {screen === 'settings' && <SettingsScreen settings={settings} onSettings={onSettings} back={() => setScreen(prev === 'settings' ? 'home' : prev)} tier={{ low: 'Bas', medium: 'Moyen', high: 'Haut' }[tier]} />}
         {inGame && ui && (
           <Hud

@@ -56,7 +56,7 @@ tests/       vitest
 | Passe-et-joue, mode à plat | Fait : le plateau pivote vers le joueur actif ; à plat, vue de dessus et un bouton par coin |
 | Mode adresse | Fait : dé lancé sur le plateau, pions dynamiques, un pion poussé recule d'une case |
 | Replay du meilleur moment | Fait : rejoue la plus belle capture, enregistre une vidéo (MediaRecorder), partage via Web Share |
-| En ligne | Fait : parties privées par code, matchmaking (bots après 20 s), serveur qui tire la graine et valide, reprise par un bot en cas de départ ou d'inactivité |
+| En ligne | Fait : parties privées par code ou lien d'invitation (`?salon=CODE`), matchmaking (bots après 20 s), serveur qui tire la graine et valide, reprise par un bot en cas de départ ou d'inactivité |
 | Réalité augmentée | Fait pour WebXR (Android/Chrome) : détection de plan, pose du plateau à l'échelle réelle |
 | Ergonomie mobile | Portrait/paysage, actions dans le tiers bas, zones sûres, halo + aperçu fantôme, coup unique joué seul après 1 s, haptique Android, Wake Lock, sauvegarde à chaque coup |
 | PWA | Installable, plein écran, hors ligne en solo (Workbox) |

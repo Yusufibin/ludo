@@ -107,7 +107,7 @@ wss.on('connection', (ws: WebSocket) => {
       case 'join': {
         if (room) return;
         const r = rooms.get(String(m.code || '').toUpperCase());
-        if (!r) return send({ t: 'error', msg: 'Code inconnu.' });
+        if (!r) return send({ t: 'error', msg: 'Ce salon n’existe pas ou a été fermé.' });
         if (!r.join(ws, name)) return send({ t: 'error', msg: 'Salon complet ou partie déjà commencée.' });
         room = r;
         return;
