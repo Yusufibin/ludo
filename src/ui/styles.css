@@ -117,3 +117,6 @@ select, input.name, input.code-input { font: inherit; color: var(--text); backgr
 .hud.flat .players { display: none; }
 .hud.flat .top { justify-content: center; }
 .hud.flat .roll:not(:disabled) { border-color: var(--c); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 35%, transparent); }
+.msg.err { color: var(--danger); }
+/* À plat, le menu va en bas au centre, entre les deux coins du bas, loin des messages des coins du haut. */
+.hud.flat .top { position: absolute; top: auto; left: 50%; bottom: calc(10px + var(--safe-b)); transform: translateX(-50%); padding: 0; }

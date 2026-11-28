@@ -66,7 +66,8 @@ export const AMBIANCES: Record<AmbianceId, AmbianceDef> = {
     label: 'Café la nuit',
     sky: { top: '#1a120c', horizon: '#2a1c12', bottom: '#0c0806', intensity: 0.5 },
     panels: [
-      { dir: [0, 1, 0], w: 16, h: 16, color: '#ffd08a', intensity: 14, round: true },
+      // Abat-jour vu du dessous : large et diffus (un disque petit et intense laissait une tache dans le vernis).
+      { dir: [0, 1, 0], w: 34, h: 34, color: '#ffd08a', intensity: 3.5, round: true },
       { dir: [-0.8, 0.2, -0.6], w: 10, h: 10, color: '#ffb060', intensity: 5, round: true },
       { dir: [0.7, 0.15, -0.7], w: 8, h: 8, color: '#ff9c50', intensity: 4, round: true },
       { dir: [0.5, 0.25, 0.8], w: 30, h: 14, color: '#d07a3c', intensity: 1.6 },

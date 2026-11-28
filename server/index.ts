@@ -109,6 +109,13 @@ wss.on('connection', (ws: WebSocket) => {
         room = r;
         return;
       }
+      case 'rejoin': {
+        if (room) return;
+        const r = rooms.get(String(m.code || '').toUpperCase());
+        if (!r || !r.rejoin(ws, String(m.token || ''))) return send({ t: 'error', msg: 'Partie introuvable ou terminée.' });
+        room = r;
+        return;
+      }
       case 'quick': {
         if (room) return;
         let r = waiting.find((x) => x.canJoin());

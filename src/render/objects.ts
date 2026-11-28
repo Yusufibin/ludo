@@ -91,7 +91,7 @@ export function makeBoard(initialSize: number, normalSize: number): BoardObjects
     roughnessMap: maps.roughnessMap,
     roughness: 1,
     clearcoat: 0.9,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.16, // vernis satiné : reflets nets mais sans point brûlé
     specularIntensity: 0.6,
   });
   const top = new THREE.Mesh(topGeo, topMaterial);

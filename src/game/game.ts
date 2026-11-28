@@ -73,6 +73,8 @@ export class Game {
   private online: UIState['online'] = null;
   private error: string | null = null;
   private cinematicPlaying = false;
+  private paused = false;
+  private resumeWaiters: (() => void)[] = [];
   /** Rapier (WASM) est chargé à la demande, après le premier écran. */
   private physicsReady = import('../physics/dice').then(async (m) => {
     await m.initPhysics();
@@ -112,7 +114,36 @@ export class Game {
     return () => this.listeners.delete(fn);
   }
 
-  private ui(): UIState {
+  /** Vue « à plat » : seulement en passe-et-joue, si le réglage est activé. */
+  syncFlat() {
+    this.stage.setOptions({ flatMode: !!this.state && this.mode === 'local' && this.settings.flatMode });
+  }
+
+  /** Pause (menu, réglages, application en arrière-plan). Sans effet sur le serveur en ligne. */
+  setPaused(p: boolean) {
+    if (this.paused === p) return;
+    this.paused = p;
+    this.stage.animator.paused = p;
+    if (p) this.audio.suspend();
+    else {
+      this.audio.resume();
+      const w = this.resumeWaiters;
+      this.resumeWaiters = [];
+      w.forEach((f) => f());
+    }
+  }
+
+  get isPaused() {
+    return this.paused;
+  }
+
+  private whenRunning(): Promise<void> {
+    // En ligne, la partie continue côté serveur : la pause ne bloque que l'affichage.
+    if (!this.paused || this.mode === 'online') return Promise.resolve();
+    return new Promise((r) => this.resumeWaiters.push(r));
+  }
+
+  ui(): UIState {
     const s = this.state;
     const human = !!s && s.phase !== 'over' && this.isLocalHuman(currentColor(s));
     return {
@@ -153,6 +184,7 @@ export class Game {
     this.stop();
     this.mode = mode;
     this.state = createGame(config);
+    this.syncFlat();
     this.best = null;
     this.startedAt = Date.now();
     this.lastRoll = null;
@@ -189,9 +221,11 @@ export class Game {
     this.mode = sv.mode;
     this.state = sv.state;
     this.startedAt = sv.startedAt;
+    this.syncFlat();
     this.stage.syncPawns(this.state);
     const humans = this.state.config.players.filter((p) => p.kind === 'human');
-    void this.stage.faceColor(this.mode === 'local' ? currentColor(this.state) : (humans[0]?.color ?? null), false);
+    const cur = currentPlayer(this.state);
+    void this.stage.faceColor(this.mode === 'local' && cur.kind === 'human' ? cur.color : (humans[0]?.color ?? null), false);
     metrics.gameResumed();
     void keepScreenOn(true);
     this.say('Partie reprise.');
@@ -212,6 +246,7 @@ export class Game {
   }
 
   stop() {
+    this.setPaused(false);
     this.token++;
     clearTimeout(this.autoTimer);
     this.busy = false;
@@ -223,8 +258,14 @@ export class Game {
   }
 
   quit() {
+    if (this.mode === 'online') {
+      // Départ volontaire : le serveur donne la place à un bot.
+      this.net?.send({ t: 'leave' });
+      storage.remove('online');
+    }
     this.stop();
     this.state = null;
+    this.syncFlat();
     this.emit();
   }
 
@@ -243,6 +284,7 @@ export class Game {
     }
     if (p.kind === 'bot') {
       await delay(s.phase === 'roll' ? 550 : 450);
+      await this.whenRunning();
       if (tok !== this.token) return;
       if (s.phase === 'roll') await this.throwDice(this.botThrowInput(), false);
       else await this.doMove(chooseMove(s, p.bot!));
@@ -263,7 +305,8 @@ export class Game {
     this.emit();
     if (this.settings.autoPlaySingle && distinct.size === 1) {
       const tok = this.token;
-      this.autoTimer = window.setTimeout(() => {
+      this.autoTimer = window.setTimeout(async () => {
+        await this.whenRunning();
         if (tok === this.token && this.state?.phase === 'move' && !this.busy) void this.humanMove(s.legalMoves[0].pawn);
       }, 1000);
     }
@@ -425,7 +468,8 @@ export class Game {
       await this.stage.animateEvents(events, after);
       this.cinematicPlaying = false;
     } else if (events.some((e) => e.type === 'noMove' || e.type === 'threeSixes')) {
-      await delay(700);
+      // Attente sur l'horloge des animations : figée pendant la pause.
+      await this.stage.animator.wait(0.7);
     }
     const turn = events.find((e) => e.type === 'turn');
     if (turn && this.mode === 'local' && after.config.players.find((p) => p.color === turn.color)?.kind === 'human') {
@@ -491,47 +535,114 @@ export class Game {
 
   // ------------------------------------------------------------ en ligne
 
-  async connectOnline(action: { kind: 'create'; seats: number; pawns: number; rules: GameConfig['rules'] } | { kind: 'join'; code: string } | { kind: 'quick'; seats: number }) {
+  /** Partie en ligne interrompue (fermeture de la page, coupure) qu'on peut reprendre. */
+  onlineSession(): { code: string; token: string } | null {
+    const s = storage.get<{ code: string; token: string; at: number } | null>('online', null);
+    if (!s || !s.token || Date.now() - s.at > 30 * 60 * 1000) return null;
+    return { code: s.code, token: s.token };
+  }
+
+  private rememberOnline(code: string, token: string) {
+    if (token) storage.set('online', { code, token, at: Date.now() });
+  }
+
+  private async openNet(): Promise<NetClient | null> {
+    const net = new NetClient();
+    this.net = net;
+    net.onMessage = (m) => this.onServer(m, net);
+    net.onClose = () => {
+      if (this.net === net) void this.reconnect();
+    };
+    try {
+      await net.connect();
+      return net;
+    } catch (e) {
+      if (this.net === net) this.net = null;
+      this.error = (e as Error).message;
+      this.emit();
+      return null;
+    }
+  }
+
+  async connectOnline(
+    action:
+      | { kind: 'create'; seats: number; pawns: number; rules: GameConfig['rules'] }
+      | { kind: 'join'; code: string }
+      | { kind: 'quick'; seats: number }
+      | { kind: 'rejoin'; code: string; token: string },
+  ) {
     this.stop();
     this.mode = 'online';
     this.error = null;
     this.state = null;
-    const net = new NetClient();
-    this.net = net;
-    net.onMessage = (m) => this.onServer(m);
-    net.onClose = () => {
-      if (this.net === net) {
-        this.error = 'Connexion perdue.';
-        this.emit();
-      }
-    };
-    try {
-      await net.connect();
-    } catch (e) {
-      this.error = (e as Error).message;
-      this.emit();
-      return;
-    }
+    this.syncFlat();
+    this.emit();
+    const net = await this.openNet();
+    if (!net) return;
     const name = this.settings.playerName || 'Joueur';
     if (action.kind === 'create') net.send({ t: 'create', name, seats: action.seats, pawnsPerPlayer: action.pawns, rules: action.rules });
     else if (action.kind === 'join') net.send({ t: 'join', name, code: action.code.toUpperCase().trim() });
+    else if (action.kind === 'rejoin') net.send({ t: 'rejoin', code: action.code, token: action.token });
     else net.send({ t: 'quick', name, seats: action.seats });
+  }
+
+  /** Coupure réseau : on retente plusieurs fois de reprendre sa place. */
+  private async reconnect() {
+    const sess = this.onlineSession();
+    const tok = this.token;
+    this.net = null;
+    if (!sess || this.state?.phase === 'over') {
+      this.error = 'Connexion perdue.';
+      this.emit();
+      return;
+    }
+    this.say('Connexion perdue, reconnexion…');
+    for (const wait of [500, 1500, 3000, 5000, 8000]) {
+      await delay(wait);
+      if (tok !== this.token) return; // l'utilisateur a quitté entre-temps
+      const net = await this.openNet();
+      if (net) {
+        this.error = null;
+        net.send({ t: 'rejoin', code: sess.code, token: sess.token });
+        return;
+      }
+    }
+    this.error = 'Connexion perdue. Vérifiez votre réseau puis revenez à la partie depuis l’accueil.';
+    this.emit();
   }
 
   startOnline() {
     this.net?.send({ t: 'start' });
   }
 
-  private async onServer(m: ServerMsg) {
+  private async onServer(m: ServerMsg, net: NetClient) {
+    // Messages d'une ancienne connexion encore en file : ignorés.
+    const stale = () => this.net !== net;
+    if (stale()) return;
     switch (m.t) {
       case 'error':
         this.error = m.msg;
         this.busy = false;
+        if (/introuvable/.test(m.msg)) storage.remove('online');
         this.emit();
         return;
       case 'room':
         this.online = { code: m.code, seats: m.seats, you: m.you, host: m.host, max: m.max, started: this.online?.started ?? false };
+        this.rememberOnline(m.code, m.token);
         this.emit();
+        return;
+      case 'resume':
+        this.rememberOnline(m.code, m.token);
+        this.online = { code: m.code, seats: m.seats, you: m.you, host: false, max: m.max, started: true };
+        this.state = m.state;
+        this.busy = false;
+        this.error = null;
+        this.stage.syncPawns(m.state);
+        this.stage.clearHighlight();
+        await this.stage.faceColor(m.you, false);
+        void keepScreenOn(true);
+        this.say('De retour dans la partie.');
+        void this.advance();
         return;
       case 'seat':
         if (this.online) {
@@ -557,12 +668,15 @@ export class Game {
         // Même graine et même geste : la physique déterministe redonne exactement le même lancer.
         const res = await this.simulate(m.input);
         if (res.value !== m.value) console.warn('Lancer divergent', res.value, m.value);
+        if (stale()) return;
         await this.stage.playThrow(res, before.config.rules.skillMode ? 'board' : 'world');
         if (before.config.rules.skillMode) {
           await this.stage.settle(m.state, 0.35);
           await this.stage.parkDie();
         }
+        if (stale()) return;
         await this.present(m.events, m.state);
+        if (stale()) return;
         this.state = m.state;
         this.busy = false;
         void this.advance();
@@ -576,9 +690,11 @@ export class Game {
         this.stage.clearHighlight();
         this.emit();
         await this.present(m.events, m.state);
+        if (stale()) return;
         this.state = m.state;
         this.busy = false;
         void this.advance();
+        if (m.state.phase === 'over') storage.remove('online');
         return;
       }
     }

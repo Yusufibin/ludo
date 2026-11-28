@@ -1,4 +1,5 @@
 import type { WebSocket } from 'ws';
+import { randomUUID } from 'node:crypto';
 import {
   apply,
   BOARD_TRAY,
@@ -34,7 +35,14 @@ interface Seat {
   kind: 'human' | 'bot';
   ws: WebSocket | null;
   host: boolean;
+  /** Jeton secret permettant de reprendre sa place après une coupure. */
+  token: string;
 }
+
+/** Délai pendant lequel un salon sans aucun joueur connecté reste ouvert (retour après coupure). */
+const GRACE_MS = 120000;
+/** Un joueur déconnecté pendant son tour est joué par le serveur après ce délai. */
+const ABSENT_MS = 2500;
 
 export class Room {
   seats: Seat[];
@@ -44,6 +52,7 @@ export class Room {
   private timer: NodeJS.Timeout | null = null;
   private afk: NodeJS.Timeout | null = null;
   private closed = false;
+  private grace: NodeJS.Timeout | null = null;
 
   constructor(
     readonly code: string,
@@ -54,7 +63,7 @@ export class Room {
     private onClose: () => void,
   ) {
     this.rules = sanitizeRules(rules);
-    this.seats = SEAT_COLORS[size].map((c, i) => ({ color: c, name: 'Bot ' + (i + 1), kind: 'bot', ws: null, host: false }));
+    this.seats = SEAT_COLORS[size].map((c, i) => ({ color: c, name: 'Bot ' + (i + 1), kind: 'bot', ws: null, host: false, token: '' }));
   }
 
   canJoin() {
@@ -67,18 +76,45 @@ export class Room {
     seat.ws = ws;
     seat.kind = 'human';
     seat.name = name;
+    seat.token = randomUUID();
     seat.host = !this.seats.some((s) => s.host);
+    this.cancelGrace();
     this.broadcastRoom();
     return true;
   }
 
-  leave(ws: WebSocket) {
+  /** Reprise de sa place après une coupure (même jeton). */
+  rejoin(ws: WebSocket, token: string): boolean {
+    if (this.closed || !token) return false;
+    const seat = this.seats.find((s) => s.token === token && s.kind === 'human' && !s.ws);
+    if (!seat) return false;
+    seat.ws = ws;
+    this.cancelGrace();
+    if (!this.state) {
+      this.broadcastRoom();
+      return true;
+    }
+    this.broadcast({ t: 'seat', color: seat.color, kind: 'human', connected: true, name: seat.name });
+    this.send(ws, { t: 'resume', code: this.code, seats: this.seatInfo(), you: seat.color, max: this.size, token: seat.token, state: this.state });
+    // Si c'était son tour, on lui laisse à nouveau le temps de jouer.
+    if (this.state.phase !== 'over' && currentColor(this.state) === seat.color) this.schedule(Math.max(0, this.busyUntil - Date.now()));
+    return true;
+  }
+
+  /**
+   * Départ d'un joueur. `permanent` : il a quitté volontairement (un bot prend sa place) ;
+   * sinon c'est une coupure : sa place lui est gardée et le serveur joue pour lui en attendant.
+   */
+  leave(ws: WebSocket, permanent = false) {
     const seat = this.seats.find((s) => s.ws === ws);
     if (!seat) return;
     seat.ws = null;
     if (!this.state) {
-      seat.kind = 'bot';
-      seat.name = 'Place libre';
+      if (permanent) {
+        seat.kind = 'bot';
+        seat.name = 'Place libre';
+        seat.token = '';
+      }
       if (seat.host) {
         seat.host = false;
         const next = this.seats.find((s) => s.ws);
@@ -86,19 +122,32 @@ export class Room {
       }
       this.broadcastRoom();
     } else {
-      // En cours de partie : un bot prend la place.
-      seat.kind = 'bot';
-      this.broadcast({ t: 'seat', color: seat.color, kind: 'bot', connected: false, name: seat.name + ' (bot)' });
-      this.schedule(500);
+      if (permanent) {
+        seat.kind = 'bot';
+        seat.token = '';
+      }
+      this.broadcast({ t: 'seat', color: seat.color, kind: seat.kind, connected: false, name: seat.name + (permanent ? ' (bot)' : '') });
+      if (currentColor(this.state) === seat.color) this.schedule(Math.max(0, this.busyUntil - Date.now()));
     }
-    if (!this.seats.some((s) => s.ws)) this.close();
+    if (!this.seats.some((s) => s.ws)) {
+      // Plus personne : on garde le salon un moment pour permettre un retour.
+      const canReturn = this.seats.some((s) => s.kind === 'human' && s.token);
+      if (!canReturn) this.close();
+      else if (!this.grace) this.grace = setTimeout(() => this.close(), GRACE_MS);
+    }
   }
 
-  private close() {
+  private cancelGrace() {
+    if (this.grace) clearTimeout(this.grace);
+    this.grace = null;
+  }
+
+  close() {
     if (this.closed) return;
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.afk) clearTimeout(this.afk);
+    this.cancelGrace();
     this.onClose();
   }
 
@@ -116,7 +165,7 @@ export class Room {
 
   private broadcastRoom() {
     for (const s of this.seats) {
-      if (s.ws) this.send(s.ws, { t: 'room', code: this.code, seats: this.seatInfo(), you: s.color, host: s.host, max: this.size });
+      if (s.ws) this.send(s.ws, { t: 'room', code: this.code, seats: this.seatInfo(), you: s.color, host: s.host, max: this.size, token: s.token });
     }
   }
 
@@ -146,7 +195,7 @@ export class Room {
       return;
     }
     if (m.t === 'leave') {
-      this.leave(ws);
+      this.leave(ws, true);
       return;
     }
     const s = this.state;
@@ -204,6 +253,9 @@ export class Room {
     const seat = this.seats.find((x) => x.color === currentColor(s))!;
     if (seat.kind === 'bot') {
       setTimeout(() => this.autoPlay(), 400);
+    } else if (!seat.ws) {
+      // Joueur momentanément déconnecté : le serveur joue à sa place en attendant son retour.
+      this.afk = setTimeout(() => this.autoPlay(), ABSENT_MS);
     } else {
       this.afk = setTimeout(() => this.autoPlay(), AFK_MS);
     }

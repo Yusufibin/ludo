@@ -24,7 +24,8 @@ async function effectiveTier(s: Settings): Promise<Tier> {
 }
 
 function applySettings(s: Settings, prev: Settings | null) {
-  stage.setOptions({ cinematic: s.cinematic, colorblind: s.colorblind, resinPawns: s.resinPawns, flatMode: s.flatMode });
+  // Le mode à plat ne s'applique qu'au passe-et-joue : géré par Game.syncFlat().
+  stage.setOptions({ cinematic: s.cinematic, colorblind: s.colorblind, resinPawns: s.resinPawns });
   audio.setVolume(s.volume);
   audio.setMuted(s.muted);
   audio.ambienceVolume = s.ambienceVolume;
@@ -57,6 +58,7 @@ async function boot() {
       settings = s;
       game.settings = s;
       applySettings(s, prev);
+      game.syncFlat();
     },
   });
 
@@ -76,7 +78,22 @@ async function boot() {
   });
   window.addEventListener('pointerdown', () => audio.unlock(), { once: false, passive: true });
   audio.setAmbience(settings.ambiance);
-  document.addEventListener('visibilitychange', () => (document.hidden ? audio.suspend() : audio.resume()));
+  // Application en arrière-plan : on met la partie en pause, et on la relance au retour
+  // seulement si c'est nous qui l'avions mise en pause.
+  let pausedByVisibility = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      audio.suspend();
+      if (!game.isPaused) {
+        game.setPaused(true);
+        pausedByVisibility = true;
+      }
+    } else {
+      if (pausedByVisibility) game.setPaused(false);
+      else if (!game.isPaused) audio.resume();
+      pausedByVisibility = false;
+    }
+  });
 
   stage.onFps = (fps) => metrics.fps(fps);
 

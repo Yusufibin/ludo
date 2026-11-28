@@ -27,9 +27,19 @@ export class Animator {
   /** Facteur de vitesse (ralenti de la capture, accélération quand on passe). */
   timeScale = 1;
   onWake: () => void = () => {};
+  private _paused = false;
+
+  /** En pause, plus rien n'avance et la boucle de rendu s'arrête. */
+  get paused() {
+    return this._paused;
+  }
+  set paused(p: boolean) {
+    this._paused = p;
+    if (!p) this.onWake();
+  }
 
   get active() {
-    return this.tweens.size > 0 || this.tickers.size > 0;
+    return !this._paused && (this.tweens.size > 0 || this.tickers.size > 0);
   }
 
   tween(duration: number, update: (t: number) => void, e: Ease = ease.inOut, unscaled = false): Promise<void> {
@@ -64,6 +74,7 @@ export class Animator {
   }
 
   step(dtReal: number) {
+    if (this._paused) return;
     const dtScaled = dtReal * this.timeScale;
     for (const t of [...this.tweens]) {
       t.elapsed += t.unscaled ? dtReal : dtScaled;

@@ -94,6 +94,7 @@ export class Stage {
   private lamp: THREE.Group | null = null;
   private envTex: THREE.Texture | null = null;
   private ambianceId: AmbianceId = 'salon';
+  private keyFrom: [number, number, number] = [0, 60, 0];
 
   private pawnGeo = makePawnGeometry();
   private bodies = new Map<Color, THREE.InstancedMesh>();
@@ -339,11 +340,13 @@ export class Stage {
       const s = new THREE.SpotLight(k.color, k.intensity, 0, 0.62, 0.55, 0);
       light = s;
     }
+    this.keyFrom = k.from;
     light.position.set(...k.from);
     light.target.position.set(0, 0, 6);
     this.world.add(light, light.target);
     this.key = light;
     this.configureShadow(light);
+    this.placeKeyLight();
 
     if (this.lamp) {
       this.world.remove(this.lamp);
@@ -367,6 +370,19 @@ export class Stage {
     this.table = makeTable(def.table, initial ? 512 : this.quality.textureSize);
     this.table.visible = !this.xrActive;
     this.world.add(this.table);
+    this.requestRender();
+  }
+
+  /**
+   * Vue de dessus (mode à plat) sous une suspension : la caméra serait pile dans l'axe du reflet
+   * de la lampe sur le vernis. On déplace alors la lampe sur le côté pour que le reflet tombe hors du plateau.
+   */
+  private placeKeyLight() {
+    const k = this.key;
+    if (!k) return;
+    const [x, y, z] = this.keyFrom;
+    if (k instanceof THREE.SpotLight && this.options.flatMode) k.position.set(-45, y, -40);
+    else k.position.set(x, y, z);
     this.requestRender();
   }
 
@@ -462,6 +478,7 @@ export class Stage {
     if (prev.resinPawns !== this.options.resinPawns) this.rebuildPawnMaterials();
     for (const m of this.medallions.values()) m.visible = this.options.colorblind;
     if (this.lamp) this.lamp.visible = !this.options.flatMode && !this.xrActive;
+    this.placeKeyLight();
     if (prev.flatMode !== this.options.flatMode) {
       void this.faceColor(null, false);
       this.layoutCamera();
@@ -885,39 +902,85 @@ export class Stage {
     });
   }
 
+  /** Hauteur occupée par l'interface en haut et en bas (px CSS) : le plateau se cadre entre les deux. */
+  private insets = { top: 0, bottom: 0 };
+  setInsets(top: number, bottom: number) {
+    if (Math.abs(top - this.insets.top) < 2 && Math.abs(bottom - this.insets.bottom) < 2) return;
+    this.insets = { top, bottom };
+    this.layoutCamera();
+  }
+
   private layoutCamera() {
     const flat = this.options.flatMode;
-    this.elevation = flat ? Math.PI / 2 - 0.001 : 0.86;
+    // Portrait étroit : un peu plus de plongée, le plateau occupe mieux la hauteur.
+    this.elevation = flat ? Math.PI / 2 - 0.001 : this.camera.aspect < 0.62 ? 1.02 : 0.86;
     this.camTarget.set(0, 0, flat ? (DICE_TRAY.cz + DICE_TRAY.halfZ - BOARD_SIZE / 2) / 2 : 7);
     this.camAzimuth = 0;
+    this.camera.clearViewOffset();
     this.fitDistance = this.computeFit();
+    this.centerInFreeArea();
     this.requestRender();
   }
 
-  /** Distance minimale pour que plateau et piste tiennent à l'écran. */
-  private computeFit(): number {
+  /** Points englobant le plateau et la piste de dés. */
+  private framePoints(): THREE.Vector3[] {
     const pts: THREE.Vector3[] = [];
     const h = BOARD_SIZE / 2 + 0.5;
-    for (const x of [-h, h]) for (const z of [-h, h]) pts.push(new THREE.Vector3(x, 2.5, z));
+    for (const x of [-h, h]) for (const z of [-h, h]) pts.push(new THREE.Vector3(x, 2.5, z), new THREE.Vector3(x, 0, z));
     const t = DICE_TRAY;
-    for (const x of [t.cx - t.halfX - 1.3, t.cx + t.halfX + 1.3]) pts.push(new THREE.Vector3(x, 3, t.cz + t.halfZ + 1.3));
-    const margin = this.options.flatMode ? 0.8 : 0.94;
-    // À plat : on garde de la place en haut et en bas pour les boutons des coins.
-    const marginY = this.options.flatMode ? 0.74 : margin;
+    for (const x of [t.cx - t.halfX - 1.3, t.cx + t.halfX + 1.3]) pts.push(new THREE.Vector3(x, 3, t.cz + t.halfZ + 1.3), new THREE.Vector3(x, 0, t.cz + t.halfZ + 1.3));
+    return pts;
+  }
+
+  /** Boîte englobante à l'écran (px CSS) des points, pour la caméra actuelle. */
+  private screenBox(pts: THREE.Vector3[]) {
+    const W = Math.max(1, this.canvas.clientWidth);
+    const H = Math.max(1, this.canvas.clientHeight);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    let behind = false;
+    for (const p of pts) {
+      const n = p.clone().project(this.camera);
+      if (n.z >= 1) behind = true;
+      const x = ((n.x + 1) / 2) * W;
+      const y = ((1 - n.y) / 2) * H;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    return { minX, maxX, minY, maxY, W, H, behind };
+  }
+
+  private freeHeight(H: number) {
+    return Math.max(H * 0.4, H - this.insets.top - this.insets.bottom);
+  }
+
+  /** Distance minimale pour que plateau et piste tiennent dans la zone libre de l'écran. */
+  private computeFit(): number {
+    const pts = this.framePoints();
+    const mx = this.options.flatMode ? 0.92 : 0.97;
     let lo = 20;
     let hi = 600;
     for (let it = 0; it < 30; it++) {
       const mid = (lo + hi) / 2;
       this.placeCamera(mid, this.elevation, this.camAzimuth, this.camTarget);
       this.camera.updateMatrixWorld();
-      const fits = pts.every((p) => {
-        const n = p.clone().project(this.camera);
-        return Math.abs(n.x) <= margin && Math.abs(n.y) <= marginY && n.z < 1;
-      });
+      const b = this.screenBox(pts);
+      const fits = !b.behind && b.maxX - b.minX <= b.W * mx && b.maxY - b.minY <= this.freeHeight(b.H) * 0.97;
       if (fits) hi = mid;
       else lo = mid;
     }
     return hi;
+  }
+
+  /** Décale la projection pour centrer le plateau entre l'interface du haut et celle du bas. */
+  private centerInFreeArea() {
+    this.placeCamera(this.fitDistance, this.elevation, this.camAzimuth, this.camTarget);
+    this.camera.updateMatrixWorld();
+    const b = this.screenBox(this.framePoints());
+    const want = this.insets.top + this.freeHeight(b.H) / 2;
+    const offY = (b.minY + b.maxY) / 2 - want;
+    this.camera.setViewOffset(b.W, b.H, 0, offY, b.W, b.H);
   }
 
   private placeCamera(dist: number, elev: number, az: number, target: THREE.Vector3) {

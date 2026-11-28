@@ -1,5 +1,5 @@
 import { render } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Color, COLORS, DEFAULT_RULES, Difficulty, GameConfig, HouseRules, Personality, PlayerConfig, FINISH } from '../core';
 import { PERSONALITY_LABEL } from '../ai/bot';
 import { COLOR_LABEL, Game, UIState } from '../game/game';
@@ -83,6 +83,7 @@ function RulesEditor(p: { rules: HouseRules; onChange: (r: HouseRules) => void }
 
 function Home(p: { game: Game; go: (s: Screen) => void; setLocal: (l: boolean) => void; quick: boolean; setQuick: (q: boolean) => void; onResume: () => void }) {
   const save = p.game.hasSave();
+  const online = p.game.onlineSession();
   return (
     <div class="panel home">
       <div class="logo">
@@ -94,12 +95,17 @@ function Home(p: { game: Game; go: (s: Screen) => void; setLocal: (l: boolean) =
       <h1>Ludo</h1>
       <p class="sub">Un vrai plateau, sur votre table.</p>
       <div class="actions">
+        {online && (
+          <button class="primary" onClick={() => (void p.game.connectOnline({ kind: 'rejoin', ...online }), p.go('online'))}>
+            Revenir à la partie en ligne
+          </button>
+        )}
         {save && (
-          <button class="primary" onClick={p.onResume}>
+          <button class={online ? '' : 'primary'} onClick={p.onResume}>
             Reprendre la partie
           </button>
         )}
-        <button class={save ? '' : 'primary'} onClick={() => (p.setLocal(false), p.go('setup'))}>
+        <button class={save || online ? '' : 'primary'} onClick={() => (p.setLocal(false), p.go('setup'))}>
           Jouer contre des bots
         </button>
         <button onClick={() => (p.setLocal(true), p.go('setup'))}>Passe-et-joue</button>
@@ -458,10 +464,36 @@ function Hud(p: { game: Game; ui: UIState; settings: Settings; onMenu: () => voi
   const { ui, game } = p;
   const [paused, setPaused] = useState(false);
   const [arSession, setArSession] = useState<ARSession | null>(null);
+  // La pause gèle vraiment la partie : bots, animations, coup automatique.
+  useEffect(() => game.setPaused(paused), [paused]);
   const s = ui.state;
+  const flat = p.settings.flatMode && ui.mode === 'local';
+  const root = useRef<HTMLDivElement>(null);
+  // Le plateau se cadre dans la place laissée libre par l'interface (haut et bas).
+  useEffect(() => {
+    const measure = () => {
+      const el = root.current;
+      if (!el) return;
+      const H = window.innerHeight;
+      const rects = (sel: string) => [...el.querySelectorAll(sel)].map((e) => e.getBoundingClientRect()).filter((r) => r.height > 0);
+      let top = 0;
+      let bottom = 0;
+      for (const r of rects('.top .players, .corner.tl .roll, .corner.tr .roll')) top = Math.max(top, r.bottom);
+      for (const r of rects('.bottom .controls, .corner.bl .roll, .corner.br .roll, .hud.flat .top')) bottom = Math.max(bottom, H - r.top);
+      // Place pour une ligne de message au-dessus du bouton de lancer.
+      if (!flat && bottom > 0) bottom += 48;
+      game.stage.setInsets(top + 8, bottom + 8);
+    };
+    measure();
+    const t = setTimeout(measure, 300); // après chargement des polices
+    window.addEventListener('resize', measure);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', measure);
+    };
+  }, [flat, s?.config.players.length, ui.over]);
   if (!s) return null;
   const cur = s.config.players[s.turn];
-  const flat = p.settings.flatMode && ui.mode === 'local';
   const corner: Record<Color, string> = { red: 'tl', green: 'tr', yellow: 'br', blue: 'bl' };
   const hint = ui.cinematic
     ? 'Touchez pour passer'
@@ -479,7 +511,8 @@ function Hud(p: { game: Game; ui: UIState; settings: Settings; onMenu: () => voi
       overlay,
       (placed, o, d) => {
         if (!placed) return;
-        if (ui.canRoll) game.quickRoll();
+        // État lu au moment du tap (et non celui capturé à l'ouverture de la RA).
+        if (game.ui().canRoll) game.quickRoll();
         else {
           const pawn = game.stage.pickRay(o, d);
           if (pawn !== null) void game.humanMove(pawn);
@@ -490,7 +523,7 @@ function Hud(p: { game: Game; ui: UIState; settings: Settings; onMenu: () => voi
     setArSession(sess);
   };
   return (
-    <div class={'hud' + (flat ? ' flat' : '')}>
+    <div class={'hud' + (flat ? ' flat' : '')} ref={root}>
       <div class="top">
         <PlayerBar ui={ui} />
         <button class="icon menu" aria-label="Menu" onClick={() => setPaused(true)}>
@@ -507,13 +540,13 @@ function Hud(p: { game: Game; ui: UIState; settings: Settings; onMenu: () => voi
               <button class="roll" style={{ '--c': PIGMENTS[pl.color] } as Record<string, string>} disabled={!(ui.canRoll && cur.color === pl.color)} onClick={() => game.quickRoll()}>
                 <Die value={cur.color === pl.color ? ui.lastRoll : null} />
               </button>
-              {cur.color === pl.color && <p class="msg">{ui.message}</p>}
+              {cur.color === pl.color && <p class={'msg' + (ui.error ? ' err' : '')}>{ui.error ?? ui.message}</p>}
             </div>
           ))
       ) : (
         <div class="bottom">
-          <p class="msg" aria-live="polite">
-            {ui.message}
+          <p class={'msg' + (ui.error ? ' err' : '')} aria-live="polite">
+            {ui.error ?? ui.message}
           </p>
           <div class="controls">
             <button
@@ -571,6 +604,15 @@ function App(p: Props) {
   useEffect(() => {
     if (ui?.online?.started && screen !== 'game') setScreen('game');
   }, [ui?.online?.started]);
+  // Réglages ouverts en cours de partie : la partie attend.
+  useEffect(() => {
+    if (screen === 'settings' && p.game.state) p.game.setPaused(true);
+    // Dans les menus, le plateau se montre au-dessus du panneau.
+    if (screen !== 'game') {
+      const top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-t')) || 0;
+      p.game.stage.setInsets(top + 8, window.innerHeight * 0.58);
+    }
+  }, [screen]);
 
   const onSettings = (s: Settings) => {
     setSettingsState(s);
