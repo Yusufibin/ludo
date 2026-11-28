@@ -38,7 +38,8 @@ export default defineConfig({
       },
       workbox: {
         // Textures scannées et ambiance par défaut précachées ; les autres ambiances à la demande.
-        globPatterns: ['**/*.{js,css,html,svg,png,wasm,json,ogg,webp}', 'assets/hdri/salon.hdr'],
+        // Sons : .ogg et .m4a (Safari) sont précachés tous deux (environ 100 Ko chacun).
+        globPatterns: ['**/*.{js,css,html,svg,png,wasm,json,ogg,m4a,webp}', 'assets/hdri/salon.hdr'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/ws/],
         runtimeCaching: [
