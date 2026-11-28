@@ -1,9 +1,12 @@
 """
 Précalcul de l'éclairage indirect de la scène statique dans Blender (Cycles, sans interface).
 
-    npx tsx scripts/assets/scene_dims.ts > /tmp/dims.json
+    npx tsx scripts/assets/scene_export.ts /tmp/scene
     blender --background --factory-startup --python scripts/assets/bake_lighting.py -- \
-        /tmp/dims.json public/assets/tex [--size 1024] [--samples 512] [--threads 3]
+        /tmp/scene public/assets/tex [--size 1024] [--samples 1024] [--threads 3]
+
+La scène vient du jeu lui-même : plateau.obj et piste.obj sont les maillages de src/render/shapes.ts,
+dims.json les cotes de src/core/layout.ts. À relancer quand l'un des deux change.
 
 Ce qui est calculé : sous un ciel blanc uniforme, la part de la lumière d'environnement qui atteint
 chaque point (lumière directe du ciel + un rebond diffus sur le plateau, la piste et la table),
@@ -38,8 +41,8 @@ def parse_args():
     return argv[0], argv[1], opts
 
 
-DIMS_PATH, OUT_DIR, OPT = parse_args()
-D = json.load(open(DIMS_PATH))
+SCENE_DIR, OUT_DIR, OPT = parse_args()
+D = json.load(open(os.path.join(SCENE_DIR, 'dims.json')))
 
 
 def bl(x, y, z):
@@ -81,19 +84,11 @@ def diffuse(name, albedo):
     return m
 
 
-def rounded_box(name, w, h, d, center, radius, segments, mat):
-    """Équivalent de RoundedBoxGeometry (w × h × d en three.js, centrée sur `center`)."""
-    bpy.ops.mesh.primitive_cube_add(size=1, location=bl(*center))
-    o = bpy.context.object
-    o.name = name
-    o.scale = (w, d, h)
-    bpy.ops.object.transform_apply(scale=True)
-    if radius > 0:
-        bev = o.modifiers.new('arrondi', 'BEVEL')
-        bev.width = radius
-        bev.segments = segments
-        bev.limit_method = 'NONE'
-        bpy.ops.object.modifier_apply(modifier=bev.name)
+def import_mesh(name, mat):
+    """Maillage exporté du jeu (repère three.js, y vers le haut → z vers le haut)."""
+    bpy.ops.wm.obj_import(filepath=os.path.join(SCENE_DIR, name + '.obj'), forward_axis='NEGATIVE_Z', up_axis='Y')
+    o = bpy.context.selected_objects[0]
+    o.data.materials.clear()
     o.data.materials.append(mat)
     return o
 
@@ -112,18 +107,8 @@ def build():
     wood = diffuse('noyer', 0.3)
     t = D['tray']
     table = plane('table', D['table']['extent'], D['table']['extent'], (0, 0, 0), diffuse('table', 0.45))
-    b = D['board']
-    rounded_box('plateau', b['size'], b['thickness'], b['size'], (0, b['thickness'] / 2, 0), b['edgeRadius'], 3, wood)
-    h = t['wallHeight'] + t['floorY']
-    wl = t['wall']
-    for (w, d, x, z) in [
-        (t['halfX'] * 2 + wl * 2, wl, t['cx'], t['cz'] - t['halfZ'] - wl / 2),
-        (t['halfX'] * 2 + wl * 2, wl, t['cx'], t['cz'] + t['halfZ'] + wl / 2),
-        (wl, t['halfZ'] * 2, t['cx'] - t['halfX'] - wl / 2, t['cz']),
-        (wl, t['halfZ'] * 2, t['cx'] + t['halfX'] + wl / 2, t['cz']),
-    ]:
-        rounded_box('bord_piste', w, h, d, (x, h / 2, z), t['edgeRadius'], 2, wood)
-    rounded_box('socle_piste', t['halfX'] * 2, t['floorY'], t['halfZ'] * 2, (t['cx'], t['floorY'] / 2 - 0.01, t['cz']), 0, 0, wood)
+    import_mesh('plateau', wood)
+    import_mesh('piste', wood)
     felt = plane('feutre', t['halfX'] * 2, t['halfZ'] * 2, (t['cx'], t['floorY'] + 0.001, t['cz']), diffuse('feutre', 0.25))
     return table, felt
 

@@ -12,8 +12,6 @@ export const BOARD_THICKNESS = 2.2;
 export const BOARD_TOP = BOARD_THICKNESS;
 export const PAWN_RADIUS = 0.92;
 export const PAWN_HEIGHT = 2.5;
-/** Rayon des arêtes arrondies du plateau. */
-export const BOARD_EDGE_RADIUS = 0.45;
 /** Table visible (carré centré sur le plateau). */
 export const TABLE_EXTENT = 240;
 /** Épaisseur des bords de la piste de dés et rayon de leurs arêtes. */

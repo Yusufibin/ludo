@@ -1,10 +1,16 @@
 /** Géométries et matériaux des objets de la scène. */
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BOARD_EDGE_RADIUS, BOARD_SIZE, BOARD_THICKNESS, DICE_TRAY, PAWN_HEIGHT, PAWN_RADIUS, TABLE_EXTENT, TRAY_EDGE_RADIUS, TRAY_WALL } from '../core/layout';
+import { BOARD_SIZE, BOARD_THICKNESS, DICE_TRAY, PAWN_RADIUS, TABLE_EXTENT } from '../core/layout';
 import { Color } from '../core/types';
-import { DIE_SIZE } from '../physics/constants';
+import {
+  boardBodyGeometry,
+  boardTopGeometry,
+  carvedDieGeometry,
+  DIE_FACE_VALUES,
+  pawnGeometry,
+  trayBaseGeometry,
+  trayFrameGeometry,
+} from './shapes';
 import {
   DARK_OAK,
   makeBoardMaps,
@@ -24,7 +30,7 @@ import {
 import { imageTexture, Scans, TableScan } from './assets';
 
 export { TABLE_EXTENT };
-export const PAWN_TOP_RADIUS = 0.3;
+export { PAWN_TOP_RADIUS } from './shapes';
 
 /**
  * Éclairage indirect précalculé dans Blender (scripts/assets/bake_lighting.py) : part de la lumière
@@ -168,14 +174,13 @@ export function makeBoard(initialSize: number, normalSize: number): BoardObjects
     clearcoat: 0.8,
     clearcoatRoughness: 0.12,
   });
-  const body = new THREE.Mesh(new RoundedBoxGeometry(BOARD_SIZE, BOARD_THICKNESS, BOARD_SIZE, 3, BOARD_EDGE_RADIUS), bodyMat);
-  body.position.y = BOARD_THICKNESS / 2;
+  // Coins arrondis en plan, arêtes chanfreinées ; de y = 0 à BOARD_THICKNESS.
+  const body = new THREE.Mesh(boardBodyGeometry(), bodyMat);
   body.castShadow = true;
   body.receiveShadow = true;
 
-  const inner = BOARD_SIZE - 0.9;
-  const topGeo = new THREE.PlaneGeometry(inner, inner);
-  topGeo.rotateX(-Math.PI / 2);
+  // Partie plate du dessus, UV à l'échelle exacte de la texture composée sur BOARD_SIZE.
+  const topGeo = boardTopGeometry();
   const maps = makeBoardMaps(initialSize, normalSize);
   const topMaterial = new THREE.MeshPhysicalMaterial({
     map: maps.map,
@@ -262,19 +267,7 @@ export function applyTrayScans(tray: THREE.Group, scans: Scans) {
 export function makeTray(texSize: number): THREE.Group {
   const g = new THREE.Group();
   const t = DICE_TRAY;
-  const wall = TRAY_WALL;
-  const h = t.wallHeight + t.floorY;
-  const parts: THREE.BufferGeometry[] = [];
-  const add = (w: number, d: number, x: number, z: number) => {
-    const b = new RoundedBoxGeometry(w, h, d, 2, TRAY_EDGE_RADIUS);
-    b.translate(x, h / 2, z);
-    parts.push(b);
-  };
-  add(t.halfX * 2 + wall * 2, wall, t.cx, t.cz - t.halfZ - wall / 2);
-  add(t.halfX * 2 + wall * 2, wall, t.cx, t.cz + t.halfZ + wall / 2);
-  add(wall, t.halfZ * 2, t.cx - t.halfX - wall / 2, t.cz);
-  add(wall, t.halfZ * 2, t.cx + t.halfX + wall / 2, t.cz);
-  const frameGeo = mergeGeometries(parts)!;
+  const frameGeo = trayFrameGeometry();
   const wood = makeWoodMaps(512, WALNUT, 41);
   const frame = new THREE.Mesh(
     frameGeo,
@@ -302,48 +295,15 @@ export function makeTray(texSize: number): THREE.Group {
   floor.position.set(t.cx, t.floorY, t.cz);
   tableUV1(floorGeo, t.cx, t.cz);
   floor.receiveShadow = true;
-  const base = new THREE.Mesh(new THREE.BoxGeometry(t.halfX * 2, t.floorY, t.halfZ * 2), frame.material);
-  base.position.set(t.cx, t.floorY / 2 - 0.01, t.cz);
+  const base = new THREE.Mesh(trayBaseGeometry(), frame.material);
   g.add(frame, floor, base);
   g.name = 'tray';
   return g;
 }
 
-/** Profil tourné d'un pion (cm). */
+/** Pion tourné (profil dans shapes.ts). */
 export function makePawnGeometry(): THREE.BufferGeometry {
-  const R = PAWN_RADIUS;
-  const H = PAWN_HEIGHT;
-  const pts: THREE.Vector2[] = [];
-  const raw: [number, number][] = [
-    [0.0, 0.08],
-    [R * 0.98, 0.08],
-    [R, 0.16],
-    [R * 0.97, 0.3],
-    [R * 0.86, 0.4],
-    [R * 0.66, 0.52],
-    [R * 0.52, 0.72],
-    [R * 0.42, 1.0],
-    [R * 0.36, 1.3],
-    [R * 0.38, 1.46],
-    [R * 0.55, 1.52],
-    [R * 0.56, 1.58],
-    [R * 0.36, 1.66],
-  ];
-  for (const [x, y] of raw) pts.push(new THREE.Vector2(x, y));
-  // Tête sphérique, tronquée en haut par un méplat (qui reçoit le motif gravé en option daltonisme).
-  const hr = 0.44;
-  const aTop = Math.acos(PAWN_TOP_RADIUS / hr);
-  const hc = H - Math.sin(aTop) * hr;
-  const a0 = -1.02;
-  for (let i = 0; i <= 10; i++) {
-    const a = a0 + (i / 10) * (aTop - a0);
-    pts.push(new THREE.Vector2(Math.cos(a) * hr, hc + Math.sin(a) * hr));
-  }
-  pts.push(new THREE.Vector2(PAWN_TOP_RADIUS * 0.6, H));
-  pts.push(new THREE.Vector2(0, H));
-  const g = new THREE.LatheGeometry(pts, 32);
-  g.computeVertexNormals();
-  return g;
+  return pawnGeometry();
 }
 
 export function makeFeltBaseGeometry(): THREE.BufferGeometry {
@@ -383,30 +343,29 @@ export function makeFeltMaterial(): THREE.MeshPhysicalMaterial {
   return new THREE.MeshPhysicalMaterial({ color: '#1f2a22', roughness: 1, sheen: 1, sheenRoughness: 0.5, sheenColor: new THREE.Color('#6d8a72') });
 }
 
-/** Dé en résine ivoire aux coins arrondis. Une seule matière grâce à l'atlas des faces. */
-export function makeDie(faceRes: number, imperf: HTMLImageElement | null = null): THREE.Mesh {
-  const geo = new RoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 4, 0.22);
-  // Groupes de BoxGeometry : +x, -x, +y, -y, +z, -z → valeurs 2, 5, 1, 6, 3, 4 (opposées = 7).
-  const values = [2, 5, 1, 6, 3, 4];
-  const uv = geo.attributes.uv as THREE.BufferAttribute;
-  const idx = geo.index; // RoundedBoxGeometry est non indexée : les groupes portent sur les sommets.
-  const done = new Set<number>();
-  geo.groups.forEach((grp, gi) => {
-    const v = values[gi];
+let dieGeometry: THREE.BufferGeometry | null = null;
+
+/** Géométrie du dé aux points creusés, faces placées dans l'atlas de texture (3 × 2 faces). */
+function sharedDieGeometry(): THREE.BufferGeometry {
+  if (dieGeometry) return dieGeometry;
+  const { geometry, faceOf } = carvedDieGeometry();
+  const uv = geometry.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) {
+    const v = DIE_FACE_VALUES[faceOf[i]];
     const col = (v - 1) % 3;
     const row = Math.floor((v - 1) / 3);
-    for (let i = grp.start; i < grp.start + grp.count; i++) {
-      const vi = idx ? idx.getX(i) : i;
-      if (done.has(vi)) continue;
-      done.add(vi);
-      uv.setXY(vi, (col + uv.getX(vi)) / 3, 1 - (row + 1 - uv.getY(vi)) / 2);
-    }
-  });
-  geo.clearGroups();
+    uv.setXY(i, (col + uv.getX(i)) / 3, 1 - (row + 1 - uv.getY(i)) / 2);
+  }
+  dieGeometry = geometry;
+  return geometry;
+}
+
+/** Dé en résine ivoire aux coins arrondis et aux points creusés. Une seule matière grâce à l'atlas des faces. */
+export function makeDie(faceRes: number, imperf: HTMLImageElement | null = null): THREE.Mesh {
+  const geo = sharedDieGeometry();
   const maps = makeDiceMaps(faceRes, imperf);
   const mat = new THREE.MeshPhysicalMaterial({
     map: maps.map,
-    normalMap: maps.normalMap,
     roughnessMap: maps.roughnessMap,
     roughness: 1,
     clearcoat: 1,
