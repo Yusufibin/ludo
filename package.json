@@ -10,7 +10,8 @@
     "build": "tsc -p . && vite build",
     "preview": "vite preview",
     "start": "npm run build && tsx server/index.ts",
-    "icons": "node scripts/icons.mjs"
+    "icons": "node scripts/icons.mjs",
+    "start:prod": "tsx server/index.ts"
   },
   "keywords": [],
   "author": "",
@@ -31,5 +32,8 @@
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^4.1.12"
   },
-  "type": "module"
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
 }

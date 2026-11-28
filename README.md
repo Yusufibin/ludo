@@ -69,3 +69,14 @@ tests/       vitest
 ## Questions ouvertes du plan
 
 Le code ne tranche pas ces questions : en ligne dès la sortie ou non, PWA seule ou aussi une app native, modèle économique. L'ambiance de lancement par défaut est le salon ; elle se change dans `src/game/settings.ts`.
+
+## Déploiement (Render)
+
+Un seul service Node (plan gratuit) suffit : le serveur écoute `$PORT`, sert le build `dist/` et le WebSocket `/ws`, et expose `/health`. Voir `render.yaml`.
+
+```bash
+npm ci && npm run build
+PORT=10000 npm run start:prod
+```
+
+Les salons en ligne sont stockés en mémoire : ils disparaissent à chaque redémarrage ou mise en veille du plan gratuit.

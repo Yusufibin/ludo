@@ -1,0 +1,11 @@
+# Service web unique : le serveur Node sert le client (dist/) et le WebSocket /ws.
+# Aucune base de données : les salons sont en mémoire (perdus au redémarrage ou à la mise en veille).
+services:
+  - type: web
+    name: ludo
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: NPM_CONFIG_PRODUCTION=false npm ci && npm run build
+    startCommand: npm run start:prod
+    healthCheckPath: /health
