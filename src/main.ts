@@ -110,6 +110,8 @@ async function boot() {
     }
     stage.upgradeTextures();
     stage.setAmbiance(settings.ambiance);
+    // 3. Assets réels (bois et feutre scannés, imperfections, environnement photographié).
+    void stage.loadRealAssets();
   });
 }
 

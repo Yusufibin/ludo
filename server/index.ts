@@ -28,6 +28,9 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.wasm': 'application/wasm',
   '.ogg': 'audio/ogg',
+  '.webp': 'image/webp',
+  '.hdr': 'application/octet-stream',
+  '.md': 'text/markdown; charset=utf-8',
 };
 
 const http = createServer(async (req, res) => {

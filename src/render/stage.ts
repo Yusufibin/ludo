@@ -14,7 +14,9 @@ import { BOARD_SIZE, BOARD_TOP, DICE_TRAY, gridToBoard, layoutPawns, PAWN_HEIGHT
 import { gridPosition } from '../core/board';
 import type { Impact, ThrowResult } from '../physics/dice';
 import { Animator, ease } from './animator';
-import { AMBIANCES, AmbianceId, buildEnvironment, makeLamp } from './ambiance';
+import { AMBIANCES, AmbianceDef, AmbianceId, buildEnvironment, buildEnvironmentFromHDR, makeLamp } from './ambiance';
+import { dominantLight, loadHDR, loadScans, loadTable, Scans } from './assets';
+import { mulberry32 } from '../core/rng';
 import { FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS } from './quality';
 import {
   makeBoard,
@@ -27,8 +29,11 @@ import {
   makeTray,
   BoardObjects,
   PAWN_TOP_RADIUS,
+  applyTableScan,
+  applyTrayScans,
+  makeTableStain,
 } from './objects';
-import { makeContactShadow, makeHalo, makeMotif, PIGMENTS } from './textures';
+import { makeContactShadow, makeHalo, makeMotif, makePawnClearcoat, PIGMENTS } from './textures';
 
 export interface StageFx {
   pawnHop(): void;
@@ -95,6 +100,13 @@ export class Stage {
   private envTex: THREE.Texture | null = null;
   private ambianceId: AmbianceId = 'salon';
   private keyFrom: [number, number, number] = [0, 60, 0];
+  /** Assets réels (scans CC0, environnements HDR) : null tant qu'ils ne sont pas chargés. */
+  private scans: Scans | null = null;
+  private realAssets = false;
+  private stain: THREE.Mesh | null = null;
+  private pawnClearcoat: THREE.Texture | null = null;
+  /** Petites différences d'un pion à l'autre (tournage à la main) : échelle, orientation, teinte, décalage. */
+  private pawnJitter = new Map<string, { sx: number; sy: number; yaw: THREE.Quaternion; dx: number; dz: number; tint: number }>();
 
   private pawnGeo = makePawnGeometry();
   private bodies = new Map<Color, THREE.InstancedMesh>();
@@ -137,6 +149,7 @@ export class Stage {
   private tmpV = new THREE.Vector3();
   private tmpQ = new THREE.Quaternion();
   private tmpS = new THREE.Vector3(1, 1, 1);
+  private tmpColor = new THREE.Color();
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
@@ -181,10 +194,77 @@ export class Stage {
   upgradeTextures() {
     const q = this.quality;
     this.board.setResolution(q.boardTexture, q.normalMaps);
-    const die = makeDie(q.tier === 'low' ? 128 : 256);
+    const die = makeDie(q.tier === 'low' ? 128 : 256, this.scans?.imperfections ?? null);
     (this.die.material as THREE.Material).dispose();
     this.die.material = die.material;
     this.dirty = true;
+    this.requestRender();
+  }
+
+  /**
+   * Charge en arrière-plan les assets réels : bois et feutre scannés, imperfections, tables,
+   * environnement photographié. En cas d'échec (hors ligne au premier lancement), le rendu procédural reste.
+   */
+  async loadRealAssets() {
+    this.realAssets = true;
+    try {
+      const scans = await loadScans();
+      this.scans = scans;
+      const q = this.quality;
+      this.board.applyScans(scans, q.boardTexture, q.normalMaps);
+      applyTrayScans(this.tray, scans);
+      this.pawnClearcoat = makePawnClearcoat(scans.imperfections);
+      this.rebuildPawnMaterials();
+      this.upgradeTextures();
+    } catch (e) {
+      console.warn('Textures scannées indisponibles : bois procéduraux conservés.', e);
+    }
+    await this.applyAmbianceAssets(this.ambianceId);
+  }
+
+  private async applyAmbianceAssets(id: AmbianceId) {
+    const def = AMBIANCES[id];
+    try {
+      const [table, hdr] = await Promise.all([loadTable(def.table), loadHDR(def.hdr.file)]);
+      if (this.ambianceId !== id) return; // l'ambiance a changé entre-temps
+      if (this.table) applyTableScan(this.table, table, def.table);
+      this.applyHDR(def, hdr);
+    } catch (e) {
+      console.warn('Environnement photographié indisponible : environnement procédural conservé.', e);
+    }
+  }
+
+  /**
+   * Environnement photographié. On le fait tourner pour que sa source la plus lumineuse
+   * (fenêtre, soleil, lampes) arrive du même côté que la lumière principale : ombres et reflets
+   * restent cohérents. La lumière principale prend la couleur mesurée de cette source.
+   */
+  private applyHDR(def: AmbianceDef, hdr: THREE.DataTexture) {
+    const env = buildEnvironmentFromHDR(this.renderer, hdr);
+    this.envTex?.dispose();
+    this.envTex = env;
+    const { dir, color, avgLum } = dominantLight(hdr);
+    const [fx, fy, fz] = def.key.from;
+    const want = Math.atan2(-fz, fx);
+    const have = Math.atan2(-dir.z, dir.x);
+    const alpha = want - have; // three.js échantillonne l'environnement avec la rotation inverse
+    const intensity = THREE.MathUtils.clamp(def.hdr.targetLum / avgLum, 0.02, 30);
+    this.scene.environment = env;
+    this.scene.environmentRotation.set(0, alpha, 0);
+    this.scene.environmentIntensity = intensity;
+    if (!this.xrActive) {
+      this.scene.background = env;
+      this.scene.backgroundRotation.set(0, alpha, 0);
+      this.scene.backgroundBlurriness = def.blur;
+      this.scene.backgroundIntensity = intensity * 0.85;
+    }
+    if (this.key instanceof THREE.DirectionalLight) {
+      const el = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(dir.y, -1, 1)), def.hdr.minElevation, 1.1);
+      const r = Math.hypot(fx, fy, fz);
+      this.keyFrom = [Math.cos(el) * Math.cos(want) * r, Math.sin(el) * r, -Math.cos(el) * Math.sin(want) * r];
+      this.key.color.set(def.key.color).lerp(color, 0.5);
+      this.placeKeyLight();
+    }
     this.requestRender();
   }
 
@@ -370,6 +450,11 @@ export class Stage {
     this.table = makeTable(def.table, initial ? 512 : this.quality.textureSize);
     this.table.visible = !this.xrActive;
     this.world.add(this.table);
+    // Auréole d'un verre sur les tables en bois.
+    if (!this.stain) this.stain = makeTableStain();
+    if (def.table !== 'linen') this.world.add(this.stain);
+    else this.world.remove(this.stain);
+    if (this.realAssets) void this.applyAmbianceAssets(id);
     this.requestRender();
   }
 
@@ -467,7 +552,7 @@ export class Stage {
     for (const c of COLORS) {
       const b = this.bodies.get(c)!;
       (b.material as THREE.Material).dispose();
-      b.material = makePawnMaterial(c, this.options.resinPawns, this.quality.transmission);
+      b.material = makePawnMaterial(c, this.options.resinPawns, this.quality.transmission, this.options.resinPawns ? null : this.pawnClearcoat);
     }
     this.requestRender();
   }
@@ -509,8 +594,29 @@ export class Stage {
     return this.pawns.find((p) => p.color === c && p.index === i)!;
   }
 
+  private jitter(c: Color, i: number) {
+    const key = c + i;
+    let j = this.pawnJitter.get(key);
+    if (!j) {
+      const r = mulberry32(COLORS.indexOf(c) * 31 + i * 7 + 3);
+      j = {
+        sx: 1 + (r() - 0.5) * 0.035,
+        sy: 1 + (r() - 0.5) * 0.045,
+        yaw: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * Math.PI * 2),
+        dx: (r() - 0.5) * 0.24,
+        dz: (r() - 0.5) * 0.24,
+        tint: 1 + (r() - 0.5) * 0.09,
+      };
+      this.pawnJitter.set(key, j);
+    }
+    return j;
+  }
+
   private writeInstances() {
     let fi = 0;
+    const scale = new THREE.Vector3();
+    const q = new THREE.Quaternion();
+    const pos = new THREE.Vector3();
     for (const c of COLORS) {
       const body = this.bodies.get(c)!;
       const med = this.medallions.get(c)!;
@@ -518,12 +624,18 @@ export class Stage {
       body.count = list.length;
       med.count = list.length;
       list.forEach((p, i) => {
-        this.tmpM.compose(p.pos, p.quat, this.tmpS);
+        // Pions tournés à la main : jamais tout à fait identiques ni parfaitement centrés.
+        const j = this.jitter(c, p.index);
+        q.copy(p.quat).multiply(j.yaw);
+        pos.set(p.pos.x + j.dx, p.pos.y, p.pos.z + j.dz);
+        scale.set(j.sx, j.sy, j.sx);
+        this.tmpM.compose(pos, q, scale);
         body.setMatrixAt(i, this.tmpM);
-        this.tmpV.set(0, PAWN_HEIGHT + 0.004, 0).applyQuaternion(p.quat).add(p.pos);
-        this.tmpM.compose(this.tmpV, p.quat, this.tmpS);
+        body.setColorAt(i, this.tmpColor.setScalar(j.tint));
+        this.tmpV.set(0, PAWN_HEIGHT * j.sy + 0.004, 0).applyQuaternion(q).add(pos);
+        this.tmpM.compose(this.tmpV, q, scale);
         med.setMatrixAt(i, this.tmpM);
-        this.tmpM.compose(p.pos, p.quat, this.tmpS);
+        this.tmpM.compose(pos, q, scale);
         this.felts.setMatrixAt(fi, this.tmpM);
         const h = Math.max(0, p.pos.y - BOARD_TOP);
         const sc = 2.5 * (1 + h * 0.12);
@@ -536,6 +648,7 @@ export class Stage {
         fi++;
       });
       body.instanceMatrix.needsUpdate = true;
+      if (body.instanceColor) body.instanceColor.needsUpdate = true;
       med.instanceMatrix.needsUpdate = true;
     }
     this.felts.count = fi;

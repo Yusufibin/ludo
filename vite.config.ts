@@ -37,9 +37,17 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,wasm,json,ogg}'],
+        // Textures scannées et ambiance par défaut précachées ; les autres ambiances à la demande.
+        globPatterns: ['**/*.{js,css,html,svg,png,wasm,json,ogg,webp}', 'assets/hdri/salon.hdr'],
         maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
         navigateFallbackDenylist: [/^\/ws/],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/hdri\/.*\.hdr$/,
+            handler: 'CacheFirst',
+            options: { cacheName: 'ambiances', expiration: { maxEntries: 6 } },
+          },
+        ],
       },
     }),
   ],

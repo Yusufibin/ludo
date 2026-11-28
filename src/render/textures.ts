@@ -9,6 +9,7 @@ import { mulberry32 } from '../core/rng';
 import { BASE_CORNER, HOME_CELLS, SAFE_INDICES, START_INDEX, TRACK_CELLS } from '../core/board';
 import { BOARD_SIZE, CELL } from '../core/layout';
 import { Color, COLORS } from '../core/types';
+import type { Scans } from './assets';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -107,8 +108,11 @@ function mix(hexA_: string, hexB: string, t: number) {
   return '#' + ((1 << 24) | (r << 16) | (g << 8) | bl).toString(16).slice(1);
 }
 
-/** Convertit une carte de hauteur (canal rouge) en normal map. */
-export function heightToNormal(src: HTMLCanvasElement, strength: number, outSize = src.width): HTMLCanvasElement {
+/**
+ * Convertit une carte de hauteur (canal rouge) en normal map. Avec `base` (normal map existante,
+ * par exemple le relief d'un scan de bois), les deux reliefs sont combinés (mélange « whiteout »).
+ */
+export function heightToNormal(src: HTMLCanvasElement, strength: number, outSize = src.width, base?: HTMLCanvasElement): HTMLCanvasElement {
   const [c, ctx] = makeCanvas(outSize, Math.round((outSize * src.height) / src.width));
   ctx.drawImage(src, 0, 0, c.width, c.height);
   const w = c.width;
@@ -117,6 +121,11 @@ export function heightToNormal(src: HTMLCanvasElement, strength: number, outSize
   const d = img.data;
   const H = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) H[i] = d[i * 4] / 255;
+  let B: Uint8ClampedArray | null = null;
+  if (base) {
+    ctx.drawImage(base, 0, 0, w, h);
+    B = ctx.getImageData(0, 0, w, h).data;
+  }
   const out = ctx.createImageData(w, h);
   const o = out.data;
   for (let y = 0; y < h; y++) {
@@ -125,13 +134,19 @@ export function heightToNormal(src: HTMLCanvasElement, strength: number, outSize
     for (let x = 0; x < w; x++) {
       const x0 = x > 0 ? x - 1 : x;
       const x1 = x < w - 1 ? x + 1 : x;
-      const dx = (H[y * w + x1] - H[y * w + x0]) * strength;
-      const dy = (H[y1 * w + x] - H[y0 * w + x]) * strength;
-      const l = Math.sqrt(dx * dx + dy * dy + 1);
       const i = (y * w + x) * 4;
-      o[i] = ((-dx / l) * 0.5 + 0.5) * 255;
-      o[i + 1] = ((dy / l) * 0.5 + 0.5) * 255;
-      o[i + 2] = ((1 / l) * 0.5 + 0.5) * 255;
+      let nx = -(H[y * w + x1] - H[y * w + x0]) * strength;
+      let ny = (H[y1 * w + x] - H[y0 * w + x]) * strength;
+      let nz = 1;
+      if (B) {
+        nx += (B[i] / 255) * 2 - 1;
+        ny += (B[i + 1] / 255) * 2 - 1;
+        nz *= Math.max(0.05, (B[i + 2] / 255) * 2 - 1);
+      }
+      const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      o[i] = ((nx / l) * 0.5 + 0.5) * 255;
+      o[i + 1] = ((ny / l) * 0.5 + 0.5) * 255;
+      o[i + 2] = ((nz / l) * 0.5 + 0.5) * 255;
       o[i + 3] = 255;
     }
   }
@@ -180,28 +195,148 @@ export interface BoardMaps {
   normalMap: THREE.Texture | null;
   aoMap: THREE.Texture;
   roughnessMap: THREE.Texture;
+  /** Rugosité du vernis : traces de doigts, rayures, éclats (null sans les scans). */
+  clearcoatRoughnessMap: THREE.Texture | null;
+}
+
+interface Layer {
+  c: HTMLCanvasElement;
+  ctx: Ctx;
+}
+
+/** Calque dessiné dans l'espace de l'albedo (S px) quelle que soit sa propre résolution. */
+function layer(n: number, S: number, fill: string): Layer {
+  const [c, ctx] = makeCanvas(n);
+  ctx.fillStyle = fill;
+  ctx.fillRect(0, 0, n, n);
+  ctx.setTransform(n / S, 0, 0, n / S, 0, 0);
+  return { c, ctx };
+}
+
+/** Teinte d'un bois clair (pigment plus ou moins dilué). */
+function stainColor(col: Color, t: number) {
+  return mix('#ffffff', PIGMENTS[col], Math.min(1, t + 0.2));
+}
+
+/**
+ * Détail de rugosité du vernis à partir des imperfections scannées (canal vert, lu par three.js) :
+ * base + traces de doigts (R) + rayures (G) + traînées (B).
+ */
+export function clearcoatDetail(imperf: CanvasImageSource & { width: number; height: number }, w: { base: number; fp: number; sc: number; du: number }, size = 1024): HTMLCanvasElement {
+  const [c, ctx] = makeCanvas(size);
+  ctx.drawImage(imperf, 0, 0, size, size);
+  const d = ctx.getImageData(0, 0, size, size);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const v = w.base + (p[i] / 255) * w.fp + (p[i + 1] / 255) * w.sc + (p[i + 2] / 255) * w.du;
+    p[i] = 0;
+    p[i + 1] = Math.min(255, v * 255);
+    p[i + 2] = 0;
+    p[i + 3] = 255;
+  }
+  ctx.putImageData(d, 0, 0);
+  return c;
+}
+
+/** Poussière (couleur feutrée, alpha = canal B des imperfections). */
+function dustCanvas(imperf: CanvasImageSource): HTMLCanvasElement {
+  const n = 512;
+  const [c, ctx] = makeCanvas(n);
+  ctx.drawImage(imperf, 0, 0, n, n);
+  const d = ctx.getImageData(0, 0, n, n);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const a = Math.max(0, p[i + 2] / 255 - 0.25) * 1.3;
+    p[i] = 206;
+    p[i + 1] = 196;
+    p[i + 2] = 176;
+    p[i + 3] = Math.min(255, a * 255);
+  }
+  ctx.putImageData(d, 0, 0);
+  return c;
 }
 
 /**
  * Plateau en noyer avec cases incrustées en érable et bois teinté.
  * `size` : résolution de l'albedo ; `normalSize` : résolution de la normal map (0 = aucune).
+ * Avec `scans`, les bois sont de vrais scans (Poly Haven, CC0) et le vernis porte des imperfections
+ * scannées (ambientCG, CC0) ; sinon, bois procéduraux (premier écran, hors ligne).
  */
-export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
+export function makeBoardMaps(size: number, normalSize: number, scans: Scans | null = null): BoardMaps {
   const S = size;
   const pxPerCm = S / BOARD_SIZE;
   const k = S / 2048;
-  const [c, ctx] = makeCanvas(S);
-  const [hc, hctx] = makeCanvas(S);
-  const [ac, actx] = makeCanvas(S);
-  const [rc, rctx] = makeCanvas(S);
-  hctx.fillStyle = '#808080';
-  hctx.fillRect(0, 0, S, S);
-  actx.fillStyle = '#ffffff';
-  actx.fillRect(0, 0, S, S);
-  rctx.fillStyle = 'rgb(0,110,0)';
-  rctx.fillRect(0, 0, S, S);
+  const L = {
+    col: layer(S, S, '#000'),
+    h: layer(Math.max(normalSize, 8), S, '#808080'),
+    nb: scans && normalSize > 0 ? layer(normalSize, S, '#8080ff') : null,
+    ao: layer(Math.min(S, 1024), S, '#ffffff'),
+    r: layer(Math.min(S, 1024), S, 'rgb(0,110,0)'),
+    cc: scans ? layer(Math.min(S, 2048), S, '#000') : null,
+  };
+  const ctx = L.col.ctx;
+  const hctx = L.h.ctx;
+  const actx = L.ao.ctx;
+  const rctx = L.r.ctx;
+  const rng = mulberry32(7);
+  const grooves: Path2D[] = [];
 
-  drawWood(ctx, 0, 0, S, S, WALNUT, 11, k * 1.6);
+  /** Remplit une zone de bois : scan (couleur, relief, rugosité) ou bois procédural. */
+  const woodFill = (x: number, y: number, w: number, h: number, which: 'walnut' | 'maple', stain: string | null, vertical: boolean, seed: number, clip?: Path2D) => {
+    if (!scans) {
+      const st: WoodStyle =
+        which === 'walnut'
+          ? WALNUT
+          : stain
+            ? { base: mixMul(MAPLE.base, stain), dark: mixMul(MAPLE.dark, stain), light: mixMul(MAPLE.light, stain), grain: 0.8, figure: 0.6 }
+            : MAPLE;
+      ctx.save();
+      if (clip) ctx.clip(clip);
+      if (vertical) {
+        ctx.translate(x + w, y);
+        ctx.rotate(Math.PI / 2);
+        drawWood(ctx, 0, 0, h, w, st, seed, which === 'walnut' ? k * 1.6 : k);
+      } else drawWood(ctx, x, y, w, h, st, seed, which === 'walnut' ? k * 1.6 : k);
+      ctx.restore();
+      return;
+    }
+    const sc = scans[which];
+    const iw = sc.col.naturalWidth;
+    const scale = (sc.widthCm * pxPerCm) / iw;
+    const ox = rng() * iw;
+    const oy = rng() * iw;
+    const jobs: [Ctx, CanvasImageSource, number][] = [[ctx, sc.col, iw]];
+    if (L.nb) jobs.push([L.nb.ctx, vertical ? sc.norRot : sc.nor, sc.nor.naturalWidth]);
+    jobs.push([rctx, sc.rough, sc.rough.naturalWidth]);
+    for (const [c, img, n] of jobs) {
+      const f = iw / n; // les cartes peuvent être plus petites que la couleur
+      const pat = c.createPattern(img, 'repeat')!;
+      let m = new DOMMatrix().translateSelf(x, y);
+      if (vertical) m = m.rotateSelf(90);
+      m = m.scaleSelf(scale * f, scale * f).translateSelf(-ox / f, -oy / f);
+      pat.setTransform(m);
+      c.save();
+      const area = clip ?? new Path2D();
+      if (!clip) area.rect(x, y, w, h);
+      c.fillStyle = pat;
+      c.fill(area);
+      if (stain && c === ctx) {
+        // Teinture : la couleur du pigment sur la luminance du bois (le grain reste visible),
+        // puis une lasure légère pour la profondeur. Les quatre couleurs restent bien distinctes.
+        c.globalCompositeOperation = 'color';
+        c.globalAlpha = 0.9;
+        c.fillStyle = stain;
+        c.fill(area);
+        c.globalCompositeOperation = 'multiply';
+        c.globalAlpha = 1;
+        c.fillStyle = mix('#ffffff', stain, 0.45);
+        c.fill(area);
+      }
+      c.restore();
+    }
+  };
+
+  woodFill(0, 0, S, S, 'walnut', null, false, 11);
 
   const cellPx = CELL * pxPerCm;
   const origin = (S - 15 * cellPx) / 2;
@@ -212,42 +347,32 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     h * cellPx,
   ];
 
-  const stained = (col: Color, t = 0.62) => ({
-    base: mix(MAPLE.base, PIGMENTS[col], t),
-    dark: mix(MAPLE.dark, PIGMENTS[col], Math.min(1, t + 0.2)),
-    light: mix(MAPLE.light, PIGMENTS[col], t - 0.15),
-    grain: 0.8,
-    figure: 0.6,
-  });
-
-  let seed = 100;
-  const inlay = (x: number, y: number, w: number, h: number, st: WoodStyle, vertical = false) => {
-    if (vertical) {
-      ctx.save();
-      ctx.translate(x + w, y);
-      ctx.rotate(Math.PI / 2);
-      drawWood(ctx, 0, 0, h, w, st, seed++, k);
-      ctx.restore();
-    } else drawWood(ctx, x, y, w, h, st, seed++, k);
-    const p = new Path2D();
-    p.rect(x, y, w, h);
-    // Rainure de l'incrustation.
+  const groove = (p: Path2D, spread = 14) => {
+    grooves.push(p);
     ctx.strokeStyle = 'rgba(30,18,10,0.55)';
     ctx.lineWidth = 2.2 * k;
     ctx.stroke(p);
     hctx.strokeStyle = '#000';
     hctx.lineWidth = 3 * k;
     hctx.stroke(p);
-    softStroke(actx, p, '#000000', 2 * k, 14 * k, 0.22);
+    softStroke(actx, p, '#000000', 2 * k, spread * k, 0.22);
+  };
+
+  let seed = 100;
+  const inlay = (x: number, y: number, w: number, h: number, stain: string | null, vertical = false) => {
+    woodFill(x, y, w, h, 'maple', stain, vertical, seed++);
+    const p = new Path2D();
+    p.rect(x, y, w, h);
+    groove(p);
   };
 
   // Bases (zones 6x6 teintées avec un carré intérieur en érable).
   for (const col of COLORS) {
     const [bx, by] = BASE_CORNER[col];
     const [x, y, w, h] = cellRect(bx, by, 6, 6);
-    inlay(x + 3 * k, y + 3 * k, w - 6 * k, h - 6 * k, stained(col, 0.7));
+    inlay(x + 3 * k, y + 3 * k, w - 6 * k, h - 6 * k, stainColor(col, 0.78));
     const [ix, iy, iw, ih] = cellRect(bx + 0.75, by + 0.75, 4.5, 4.5);
-    inlay(ix, iy, iw, ih, MAPLE);
+    inlay(ix, iy, iw, ih, null);
     // Logements creusés des pions.
     for (const [ox, oy] of [
       [1.75, 1.75],
@@ -259,9 +384,9 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
       const cy = origin + (by + oy) * cellPx;
       const r = cellPx * 0.48;
       const g = ctx.createRadialGradient(cx, cy - r * 0.2, r * 0.2, cx, cy, r);
-      g.addColorStop(0, mix(MAPLE.base, PIGMENTS[col], 0.5));
-      g.addColorStop(0.85, mix(MAPLE.dark, PIGMENTS[col], 0.75));
-      g.addColorStop(1, 'rgba(90,60,35,0.55)');
+      g.addColorStop(0, hexA(mix(MAPLE.base, PIGMENTS[col], 0.5), 0.55));
+      g.addColorStop(0.85, hexA(mix(MAPLE.dark, PIGMENTS[col], 0.75), 0.75));
+      g.addColorStop(1, 'rgba(90,60,35,0.6)');
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
@@ -281,6 +406,9 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
       actx.beginPath();
       actx.arc(cx, cy, r, 0, Math.PI * 2);
       actx.fill();
+      const wp = new Path2D();
+      wp.arc(cx, cy, r, 0, Math.PI * 2);
+      grooves.push(wp);
     }
   }
 
@@ -291,7 +419,7 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     const [x, y, w, h] = cellRect(gx, gy);
     const start = startCells.get(`${gx},${gy}`);
     const vertical = gx >= 6 && gx <= 8;
-    inlay(x + 1.5 * k, y + 1.5 * k, w - 3 * k, h - 3 * k, start ? stained(start, 0.68) : MAPLE, vertical);
+    inlay(x + 1.5 * k, y + 1.5 * k, w - 3 * k, h - 3 * k, start ? stainColor(start, 0.75) : null, vertical);
     if (SAFE_INDICES.has(idx) && !start) {
       const sp = starPath(x + w / 2, y + h / 2, w * 0.32);
       ctx.fillStyle = 'rgba(70,45,25,0.35)';
@@ -304,6 +432,7 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
       hctx.strokeStyle = '#202020';
       hctx.lineWidth = 2.5 * k;
       hctx.stroke(sp);
+      grooves.push(sp);
     }
     if (start) {
       // Flèche gravée indiquant le sens de départ.
@@ -327,7 +456,7 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
   for (const col of COLORS) {
     for (const [gx, gy] of HOME_CELLS[col]) {
       const [x, y, w, h] = cellRect(gx, gy);
-      inlay(x + 1.5 * k, y + 1.5 * k, w - 3 * k, h - 3 * k, stained(col, 0.68), gx === 7);
+      inlay(x + 1.5 * k, y + 1.5 * k, w - 3 * k, h - 3 * k, stainColor(col, 0.75), gx === 7);
     }
   }
   // Centre : quatre triangles teintés.
@@ -344,21 +473,32 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     const p = new Path2D();
     tri[col].forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y)));
     p.closePath();
+    woodFill(cx0, cy0, cw, cw, 'maple', stainColor(col, 0.8), col === 'green' || col === 'blue', seed++, p);
+    groove(p, 12);
+  }
+
+  // Poussière prise dans les rainures.
+  if (scans) {
+    const dust = ctx.createPattern(dustCanvas(scans.imperfections), 'repeat')!;
+    dust.setTransform(new DOMMatrix().scaleSelf((25 * pxPerCm) / 512));
     ctx.save();
-    ctx.clip(p);
-    drawWood(ctx, cx0, cy0, cw, cw, stained(col, 0.72), seed++, k);
+    ctx.globalAlpha = 0.6;
+    ctx.strokeStyle = dust;
+    ctx.lineWidth = 6 * k;
+    for (const p of grooves) ctx.stroke(p);
     ctx.restore();
-    ctx.strokeStyle = 'rgba(30,18,10,0.6)';
-    ctx.lineWidth = 2.2 * k;
-    ctx.stroke(p);
-    hctx.strokeStyle = '#000';
-    hctx.lineWidth = 3 * k;
-    hctx.stroke(p);
-    softStroke(actx, p, '#000000', 2 * k, 12 * k, 0.2);
+  }
+
+  // Vernis : traces de doigts, rayures, traînées (rugosité du vernis).
+  if (L.cc && scans) {
+    const det = clearcoatDetail(scans.imperfections, { base: 0.06, fp: 0.32, sc: 0.5, du: 0.12 });
+    const pat = L.cc.ctx.createPattern(det, 'repeat')!;
+    pat.setTransform(new DOMMatrix().scaleSelf((36 * pxPerCm) / det.width));
+    L.cc.ctx.fillStyle = pat;
+    L.cc.ctx.fillRect(0, 0, S, S);
   }
 
   // Usure des bords : vernis éclairci et plus rugueux.
-  const rng = mulberry32(7);
   const border = origin;
   for (let i = 0; i < 260; i++) {
     const side = Math.floor(rng() * 4);
@@ -367,15 +507,54 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     const [x, y] = side === 0 ? [t, d] : side === 1 ? [S - d, t] : side === 2 ? [t, S - d] : [d, t];
     const len = (4 + rng() * 26) * k;
     const ang = rng() * Math.PI;
+    const path = new Path2D(`M${x},${y}L${x + Math.cos(ang) * len},${y + Math.sin(ang) * len}`);
+    const lw = (0.6 + rng() * 1.5) * k;
     ctx.strokeStyle = `rgba(200,160,120,${0.03 + rng() * 0.08})`;
-    ctx.lineWidth = (0.6 + rng() * 1.5) * k;
-    ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
-    ctx.stroke();
+    ctx.lineWidth = lw;
+    ctx.stroke(path);
     rctx.strokeStyle = `rgba(0,${160 + rng() * 60},0,0.6)`;
-    rctx.lineWidth = ctx.lineWidth * 2;
-    rctx.stroke(new Path2D(`M${x},${y}L${x + Math.cos(ang) * len},${y + Math.sin(ang) * len}`));
+    rctx.lineWidth = lw * 2;
+    rctx.stroke(path);
+    if (L.cc) {
+      L.cc.ctx.strokeStyle = `rgba(0,${120 + rng() * 80},0,0.7)`;
+      L.cc.ctx.lineWidth = lw * 2;
+      L.cc.ctx.stroke(path);
+    }
+  }
+  // Éclats du vernis et du bois sur l'arête extérieure : rares, petits, déchiquetés, jamais réguliers.
+  for (let i = 0; i < 9; i++) {
+    const side = Math.floor(rng() * 4);
+    const t = 0.06 * S + rng() * 0.88 * S;
+    const d = (1.5 + rng() * 5) * k; // légèrement en retrait : l'éclat entame le bord sans être coupé net
+    const [x, y] = side === 0 ? [t, d] : side === 1 ? [S - d, t] : side === 2 ? [t, S - d] : [d, t];
+    const r = (0.08 + rng() * 0.18) * pxPerCm;
+    const along = 1.2 + rng() * 1.6; // allongé le long de l'arête
+    const rot = (rng() - 0.5) * 0.6;
+    const chip = new Path2D();
+    const n = 13;
+    for (let j = 0; j < n; j++) {
+      const a = (j / n) * Math.PI * 2;
+      const rr = r * (0.35 + rng() * 0.8);
+      let ex = Math.cos(a) * rr * (side % 2 ? 0.7 : along);
+      let ey = Math.sin(a) * rr * (side % 2 ? along : 0.7);
+      [ex, ey] = [ex * Math.cos(rot) - ey * Math.sin(rot), ex * Math.sin(rot) + ey * Math.cos(rot)];
+      if (j) chip.lineTo(x + ex, y + ey);
+      else chip.moveTo(x + ex, y + ey);
+    }
+    chip.closePath();
+    ctx.fillStyle = `rgba(${150 + rng() * 25},${108 + rng() * 20},${72 + rng() * 15},${0.45 + rng() * 0.3})`; // bois nu
+    ctx.fill(chip);
+    ctx.strokeStyle = 'rgba(40,24,12,0.35)';
+    ctx.lineWidth = 0.6 * k;
+    ctx.stroke(chip);
+    hctx.fillStyle = '#6a6a6a';
+    hctx.fill(chip);
+    rctx.fillStyle = 'rgb(0,230,0)';
+    rctx.fill(chip);
+    if (L.cc) {
+      L.cc.ctx.fillStyle = 'rgb(0,250,0)';
+      L.cc.ctx.fill(chip);
+    }
   }
   const edge = ctx.createLinearGradient(0, 0, border, 0);
   edge.addColorStop(0, 'rgba(190,150,110,0.10)');
@@ -390,12 +569,12 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     ctx.restore();
   }
   // Occlusion le long du bord surélevé.
-  const ao = actx.createLinearGradient(0, 0, 10 * k, 0);
   for (let r = 0; r < 4; r++) {
     actx.save();
     actx.translate(S / 2, S / 2);
     actx.rotate((r * Math.PI) / 2);
     actx.translate(-S / 2, -S / 2);
+    const ao = actx.createLinearGradient(0, 0, 10 * k, 0);
     ao.addColorStop(0, 'rgba(0,0,0,0.25)');
     ao.addColorStop(1, 'rgba(0,0,0,0)');
     actx.fillStyle = ao;
@@ -403,10 +582,24 @@ export function makeBoardMaps(size: number, normalSize: number): BoardMaps {
     actx.restore();
   }
 
-  const map = toTexture(c, true);
+  const map = toTexture(L.col.c, true);
   map.anisotropy = 8;
-  const normalMap = normalSize > 0 ? toTexture(heightToNormal(hc, 6 * (normalSize / 2048) + 2, normalSize), false) : null;
-  return { map, normalMap, aoMap: toTexture(ac, false), roughnessMap: toTexture(rc, false) };
+  const normalMap = normalSize > 0 ? toTexture(heightToNormal(L.h.c, 6 * (normalSize / 2048) + 2, normalSize, L.nb?.c), false) : null;
+  return {
+    map,
+    normalMap,
+    aoMap: toTexture(L.ao.c, false),
+    roughnessMap: toTexture(L.r.c, false),
+    clearcoatRoughnessMap: L.cc ? toTexture(L.cc.c, false) : null,
+  };
+}
+
+/** Multiplie une couleur par une teinte (version hexadécimale de la lasure). */
+function mixMul(a: string, b: string) {
+  const x = parseInt(a.slice(1), 16);
+  const y = parseInt(b.slice(1), 16);
+  const ch = (s: number) => Math.round((((x >> s) & 255) * ((y >> s) & 255)) / 255);
+  return '#' + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
 }
 
 /** Bois générique répétable (corps du plateau, piste de dés, table). */
@@ -489,7 +682,10 @@ export function makeFeltMaps(size: number, color: string): { map: THREE.Texture;
 }
 
 /** Atlas 3x2 des faces du dé (résine ivoire, points creusés et peints). */
-export function makeDiceMaps(face: number): { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture } {
+export function makeDiceMaps(
+  face: number,
+  imperf: HTMLImageElement | null = null,
+): { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture; clearcoatRoughnessMap: THREE.Texture | null } {
   const [c, ctx] = makeCanvas(face * 3, face * 2);
   const [hc, hctx] = makeCanvas(face * 3, face * 2);
   const [rc, rctx] = makeCanvas(face * 3, face * 2);
@@ -518,8 +714,18 @@ export function makeDiceMaps(face: number): { map: THREE.Texture; normalMap: THR
   for (let v = 1; v <= 6; v++) {
     const ox = ((v - 1) % 3) * face;
     const oy = Math.floor((v - 1) / 3) * face;
-    const r = face * (v === 1 ? 0.12 : 0.085);
-    for (const [px, py] of pips[v]) {
+    // Crasse accumulée le long des arêtes de chaque face (le dé a servi).
+    const edge = ctx.createRadialGradient(ox + face / 2, oy + face / 2, face * 0.42, ox + face / 2, oy + face / 2, face * 0.75);
+    edge.addColorStop(0, 'rgba(120,100,70,0)');
+    edge.addColorStop(1, 'rgba(120,100,70,0.16)');
+    ctx.fillStyle = edge;
+    ctx.fillRect(ox, oy, face, face);
+    const r0 = face * (v === 1 ? 0.12 : 0.085);
+    for (const [px0, py0] of pips[v]) {
+      // Points percés et peints à la main : jamais parfaitement alignés ni identiques.
+      const px = px0 + (rng() - 0.5) * 0.022;
+      const py = py0 + (rng() - 0.5) * 0.022;
+      const r = r0 * (0.94 + rng() * 0.1);
       const x = ox + px * face;
       const y = oy + py * face;
       const g = ctx.createRadialGradient(x - r * 0.25, y - r * 0.25, r * 0.1, x, y, r);
@@ -543,14 +749,64 @@ export function makeDiceMaps(face: number): { map: THREE.Texture; normalMap: THR
       rctx.beginPath();
       rctx.arc(x, y, r, 0, Math.PI * 2);
       rctx.fill();
+      // Peinture : petit manque ou débord sur certains points.
+      if (rng() < 0.35) {
+        const a = rng() * Math.PI * 2;
+        ctx.fillStyle = rng() < 0.5 ? 'rgba(239,230,210,0.85)' : v === 1 ? 'rgba(110,30,22,0.7)' : 'rgba(40,30,24,0.7)';
+        ctx.beginPath();
+        ctx.arc(x + Math.cos(a) * r * 0.8, y + Math.sin(a) * r * 0.8, r * (0.12 + rng() * 0.12), 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
-  return { map: toTexture(c, true), normalMap: toTexture(heightToNormal(hc, 5), false), roughnessMap: toTexture(rc, false) };
+  return {
+    map: toTexture(c, true),
+    normalMap: toTexture(heightToNormal(hc, 5), false),
+    roughnessMap: toTexture(rc, false),
+    clearcoatRoughnessMap: imperf ? toTexture(clearcoatDetail(imperf, { base: 0.05, fp: 0.35, sc: 0.25, du: 0.05 }, 512), false) : null,
+  };
+}
+
+/** Vernis des pions : traces de doigts et micro-rayures (rugosité du vernis). */
+export function makePawnClearcoat(imperf: HTMLImageElement): THREE.Texture {
+  return toTexture(clearcoatDetail(imperf, { base: 0.07, fp: 0.4, sc: 0.3, du: 0.05 }, 512), false);
+}
+
+/** Auréole laissée par un verre sur la table (décalque assombrissant). */
+export function makeRingStain(): THREE.Texture {
+  const n = 256;
+  const [c, ctx] = makeCanvas(n);
+  // Masque lu par three.js dans le canal vert : fond noir opaque, sinon tout pixel
+  // un tant soit peu visible compterait comme opaque (couleurs non prémultipliées).
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, n, n);
+  const rng = mulberry32(31);
+  const m = n / 2;
+  // Anneau irrégulier : bord plus marqué (le liquide sèche sur le pourtour), intérieur léger.
+  for (let i = 0; i < 260; i++) {
+    const a = (i / 260) * Math.PI * 2;
+    const r = n * 0.38 * (1 + Math.sin(a * 3 + 1) * 0.015 + (rng() - 0.5) * 0.02);
+    ctx.fillStyle = `rgba(255,255,255,${0.25 + rng() * 0.35})`;
+    ctx.beginPath();
+    ctx.arc(m + Math.cos(a) * r, m + Math.sin(a) * r, n * (0.008 + rng() * 0.01), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const g = ctx.createRadialGradient(m, m, n * 0.05, m, m, n * 0.38);
+  g.addColorStop(0, 'rgba(255,255,255,0.02)');
+  g.addColorStop(0.85, 'rgba(255,255,255,0.08)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, n, n);
+  return toTexture(c, false);
 }
 
 /** Décalque flou d'ombre de contact. */
 export function makeContactShadow(): THREE.Texture {
   const [c, ctx] = makeCanvas(128);
+  // Masque lu par three.js dans le canal vert : fond noir opaque, sinon tout pixel
+  // un tant soit peu visible compterait comme opaque (couleurs non prémultipliées).
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 128, 128);
   const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
   g.addColorStop(0, 'rgba(255,255,255,0.95)');
   g.addColorStop(0.45, 'rgba(255,255,255,0.7)');
@@ -564,6 +820,10 @@ export function makeContactShadow(): THREE.Texture {
 /** Halo doux des coups jouables. */
 export function makeHalo(): THREE.Texture {
   const [c, ctx] = makeCanvas(128);
+  // Masque lu par three.js dans le canal vert : fond noir opaque, sinon tout pixel
+  // un tant soit peu visible compterait comme opaque (couleurs non prémultipliées).
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, 128, 128);
   const g = ctx.createRadialGradient(64, 64, 20, 64, 64, 64);
   g.addColorStop(0, 'rgba(255,255,255,0)');
   g.addColorStop(0.55, 'rgba(255,255,255,0.9)');

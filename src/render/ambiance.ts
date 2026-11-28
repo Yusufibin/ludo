@@ -24,6 +24,8 @@ export interface AmbianceDef {
   envIntensity: number;
   key: { kind: 'dir' | 'spot'; color: string; intensity: number; from: [number, number, number] };
   table: 'linen' | 'wood' | 'darkwood';
+  /** Environnement photographié (public/assets/hdri/<id>.hdr) et luminance moyenne visée. */
+  hdr: { file: string; targetLum: number; minElevation: number };
   exposure: number;
   blur: number;
   lamp: boolean;
@@ -42,6 +44,7 @@ export const AMBIANCES: Record<AmbianceId, AmbianceDef> = {
     envIntensity: 0.55,
     key: { kind: 'dir', color: '#ffdcae', intensity: 3.4, from: [-60, 48, -30] },
     table: 'linen',
+    hdr: { file: 'salon', targetLum: 0.42, minElevation: 0.55 },
     exposure: 0.92,
     blur: 0.55,
     lamp: false,
@@ -57,6 +60,7 @@ export const AMBIANCES: Record<AmbianceId, AmbianceDef> = {
     envIntensity: 0.9,
     key: { kind: 'dir', color: '#ffb072', intensity: 3.4, from: [75, 26, -40] },
     table: 'wood',
+    hdr: { file: 'terrasse', targetLum: 0.5, minElevation: 0.62 }, // soleil bas mais pas rasant : ombres des pions longues sans devenir des stries
     exposure: 1.05,
     blur: 0.45,
     lamp: false,
@@ -75,6 +79,7 @@ export const AMBIANCES: Record<AmbianceId, AmbianceDef> = {
     envIntensity: 0.6,
     key: { kind: 'spot', color: '#ffcf8f', intensity: 5.5, from: [4, 75, 6] },
     table: 'darkwood',
+    hdr: { file: 'cafe', targetLum: 0.22, minElevation: 0.5 },
     exposure: 1.1,
     blur: 0.5,
     lamp: true,
@@ -139,4 +144,12 @@ export function makeLamp(): THREE.Group {
   g.add(shade, bulb, cord);
   g.traverse((o) => ((o as THREE.Mesh).castShadow = false));
   return g;
+}
+
+/** Environnement préfiltré à partir d'un HDR photographié. */
+export function buildEnvironmentFromHDR(renderer: THREE.WebGLRenderer, hdr: THREE.Texture): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const rt = pmrem.fromEquirectangular(hdr);
+  pmrem.dispose();
+  return rt.texture;
 }

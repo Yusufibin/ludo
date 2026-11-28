@@ -16,7 +16,11 @@ import {
   OAK,
   PIGMENTS,
   WALNUT,
+  makeRingStain,
+  clearcoatDetail,
+  toTexture,
 } from './textures';
+import { imageTexture, Scans, TableScan } from './assets';
 
 export const TABLE_EXTENT = 240;
 export const PAWN_TOP_RADIUS = 0.3;
@@ -56,11 +60,47 @@ export function makeTable(kind: 'linen' | 'wood' | 'darkwood', texSize: number):
   return m;
 }
 
+/** Remplace la matière procédurale de la table par un scan (CC0). */
+export function applyTableScan(table: THREE.Mesh, scan: TableScan, kind: 'linen' | 'wood' | 'darkwood') {
+  const mat = table.material as THREE.MeshPhysicalMaterial;
+  const rep = TABLE_EXTENT / scan.tileCm;
+  for (const k of ['map', 'normalMap', 'roughnessMap'] as const) mat[k]?.dispose();
+  mat.map = imageTexture(scan.col, true, rep);
+  mat.normalMap = imageTexture(scan.nor, false, rep);
+  mat.roughnessMap = imageTexture(scan.rough, false, rep);
+  mat.normalScale.set(1, 1);
+  // Vernis de table usé et satiné : un vernis brillant renverrait la suspension du café en tache éblouissante.
+  mat.clearcoat = kind === 'darkwood' ? 0.25 : kind === 'wood' ? 0.1 : 0;
+  mat.clearcoatRoughness = 0.55;
+  // Le scan de table vernie est très lisse : on le patine (la rugosité multiplie la carte).
+  mat.roughness = kind === 'darkwood' ? 1.8 : 1;
+  mat.specularIntensity = kind === 'darkwood' ? 0.5 : 1;
+  mat.needsUpdate = true;
+}
+
+/**
+ * Auréole d'un verre posé un jour sur la table (bois seulement) : un détail de vécu,
+ * un seul petit décalque, rien en jeu.
+ */
+export function makeTableStain(): THREE.Mesh {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(8.5, 8.5).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#2a1a0e', alphaMap: makeRingStain(), transparent: true, opacity: 0.55, depthWrite: false }),
+  );
+  m.position.set(-15, 0.02, 43); // devant la piste de dés, dans le champ
+  m.rotation.y = 0.7;
+  m.renderOrder = 1;
+  m.name = 'stain';
+  return m;
+}
+
 export interface BoardObjects {
   group: THREE.Group;
   top: THREE.Mesh;
   topMaterial: THREE.MeshPhysicalMaterial;
   setResolution(size: number, normal: number): void;
+  /** Passe aux bois scannés et aux imperfections du vernis. */
+  applyScans(scans: Scans, size: number, normal: number): void;
 }
 
 export function makeBoard(initialSize: number, normalSize: number): BoardObjects {
@@ -106,21 +146,61 @@ export function makeBoard(initialSize: number, normalSize: number): BoardObjects
   });
 
   let current = initialSize;
+  let scanned: Scans | null = null;
+  const rebuild = (size: number, normal: number) => {
+    current = size;
+    const m = makeBoardMaps(size, normal, scanned);
+    for (const k of ['map', 'normalMap', 'aoMap', 'roughnessMap', 'clearcoatRoughnessMap'] as const) {
+      topMaterial[k]?.dispose();
+      topMaterial[k] = m[k];
+    }
+    // Avec la carte d'imperfections, la rugosité du vernis vient entièrement de la texture.
+    topMaterial.clearcoatRoughness = m.clearcoatRoughnessMap ? 1 : 0.16;
+    topMaterial.needsUpdate = true;
+  };
   return {
     group,
     top,
     topMaterial,
     setResolution(size: number, normal: number) {
       if (size === current && (normal > 0) === !!topMaterial.normalMap) return;
-      current = size;
-      const m = makeBoardMaps(size, normal);
-      for (const k of ['map', 'normalMap', 'aoMap', 'roughnessMap'] as const) {
-        topMaterial[k]?.dispose();
-        topMaterial[k] = m[k];
-      }
-      topMaterial.needsUpdate = true;
+      rebuild(size, normal);
+    },
+    applyScans(scans: Scans, size: number, normal: number) {
+      scanned = scans;
+      rebuild(size, normal);
+      applyWalnut(bodyMat, scans, BOARD_SIZE);
     },
   };
+}
+
+/** Noyer scanné (CC0) pour les pièces massives : corps du plateau, cadre de la piste. */
+export function applyWalnut(mat: THREE.MeshPhysicalMaterial, scans: Scans, sizeCm: number) {
+  const rep = sizeCm / scans.walnut.widthCm;
+  for (const k of ['map', 'normalMap', 'roughnessMap', 'clearcoatRoughnessMap'] as const) mat[k]?.dispose();
+  mat.map = imageTexture(scans.walnut.col, true, rep);
+  mat.normalMap = imageTexture(scans.walnut.nor, false, rep);
+  mat.roughnessMap = imageTexture(scans.walnut.rough, false, rep);
+  mat.roughness = 1;
+  mat.clearcoatRoughnessMap = toTexture(clearcoatDetail(scans.imperfections, { base: 0.08, fp: 0.3, sc: 0.45, du: 0.1 }, 512), false, 1);
+  mat.clearcoatRoughness = 1;
+  mat.needsUpdate = true;
+}
+
+/** Piste de dés : cadre en noyer scanné, fond en feutre scanné (teinté vert). */
+export function applyTrayScans(tray: THREE.Group, scans: Scans) {
+  const frame = tray.children[0] as THREE.Mesh;
+  const floor = tray.children[1] as THREE.Mesh;
+  applyWalnut(frame.material as THREE.MeshPhysicalMaterial, scans, 30);
+  const fm = floor.material as THREE.MeshPhysicalMaterial;
+  fm.map?.dispose();
+  fm.normalMap?.dispose();
+  fm.map = imageTexture(scans.felt.col, true, 1);
+  fm.map.repeat.set(3, 1.4);
+  fm.normalMap = imageTexture(scans.felt.nor, false, 1);
+  fm.normalMap.repeat.set(3, 1.4);
+  fm.color.set('#4f7a5c'); // multiplié par la luminance du feutre scanné
+  fm.needsUpdate = true;
 }
 
 /** Piste de dés bordée : cadre en noyer et fond en feutre. */
@@ -214,7 +294,7 @@ export function makeFeltBaseGeometry(): THREE.BufferGeometry {
   return new THREE.CylinderGeometry(PAWN_RADIUS * 0.97, PAWN_RADIUS * 0.97, 0.09, 32).translate(0, 0.045, 0);
 }
 
-export function makePawnMaterial(c: Color, resin: boolean, transmission: boolean): THREE.MeshPhysicalMaterial {
+export function makePawnMaterial(c: Color, resin: boolean, transmission: boolean, clearcoatMap: THREE.Texture | null = null): THREE.MeshPhysicalMaterial {
   const color = new THREE.Color(PIGMENTS[c]);
   if (resin) {
     return new THREE.MeshPhysicalMaterial({
@@ -235,7 +315,9 @@ export function makePawnMaterial(c: Color, resin: boolean, transmission: boolean
     color,
     roughness: 0.38,
     clearcoat: 1,
-    clearcoatRoughness: 0.1,
+    // Traces de doigts et micro-rayures du laqué (pions manipulés à chaque tour).
+    clearcoatRoughness: clearcoatMap ? 1 : 0.1,
+    clearcoatRoughnessMap: clearcoatMap,
     sheen: 0.15,
     sheenColor: color.clone().lerp(new THREE.Color('#ffffff'), 0.5),
   });
@@ -246,7 +328,7 @@ export function makeFeltMaterial(): THREE.MeshPhysicalMaterial {
 }
 
 /** Dé en résine ivoire aux coins arrondis. Une seule matière grâce à l'atlas des faces. */
-export function makeDie(faceRes: number): THREE.Mesh {
+export function makeDie(faceRes: number, imperf: HTMLImageElement | null = null): THREE.Mesh {
   const geo = new RoundedBoxGeometry(DIE_SIZE, DIE_SIZE, DIE_SIZE, 4, 0.22);
   // Groupes de BoxGeometry : +x, -x, +y, -y, +z, -z → valeurs 2, 5, 1, 6, 3, 4 (opposées = 7).
   const values = [2, 5, 1, 6, 3, 4];
@@ -265,14 +347,15 @@ export function makeDie(faceRes: number): THREE.Mesh {
     }
   });
   geo.clearGroups();
-  const maps = makeDiceMaps(faceRes);
+  const maps = makeDiceMaps(faceRes, imperf);
   const mat = new THREE.MeshPhysicalMaterial({
     map: maps.map,
     normalMap: maps.normalMap,
     roughnessMap: maps.roughnessMap,
     roughness: 1,
     clearcoat: 1,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: maps.clearcoatRoughnessMap ? 1 : 0.08,
+    clearcoatRoughnessMap: maps.clearcoatRoughnessMap,
     sheen: 0.3,
     sheenColor: new THREE.Color('#fff6e0'),
   });

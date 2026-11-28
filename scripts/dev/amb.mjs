@@ -14,7 +14,7 @@ for (const amb of ambs) {
   await page.waitForSelector('body.ready', { state: 'attached', timeout: 30000 });
   await page.getByText('Jouer contre des bots').click();
   await page.getByText('Commencer').click();
-  await page.waitForTimeout(9000);
+  await page.waitForTimeout(14000);
   await page.screenshot({ path: `${out}/amb-${amb}-${q}.png` });
   await ctx.close();
 }
