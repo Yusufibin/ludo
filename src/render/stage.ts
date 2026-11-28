@@ -9,6 +9,8 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
 import { Color, COLORS, GameEvent, GameState, Move, BASE, FINISH } from '../core/types';
 import { BOARD_SIZE, BOARD_TOP, DICE_TRAY, gridToBoard, layoutPawns, PAWN_HEIGHT, pawnId } from '../core/layout';
 import { gridPosition } from '../core/board';
@@ -17,7 +19,7 @@ import { Animator, ease } from './animator';
 import { AMBIANCES, AmbianceDef, AmbianceId, buildEnvironment, buildEnvironmentFromHDR, makeLamp } from './ambiance';
 import { dominantLight, loadHDR, loadScans, loadTable, Scans } from './assets';
 import { mulberry32 } from '../core/rng';
-import { FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS } from './quality';
+import { ALL_EFFECTS, EffectToggles, FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS, withEffects } from './quality';
 import {
   makeBoard,
   makeDie,
@@ -68,6 +70,24 @@ const VIGNETTE = {
     gl_FragColor = vec4(c.rgb * clamp(v, 0.0, 1.0), c.a); }`,
 };
 
+/**
+ * Occlusion ambiante en espace écran sans les objets transparents : ombres de contact, halos,
+ * pions fantômes et auréole ne doivent pas assombrir le plateau comme s'ils étaient pleins.
+ */
+class SolidGTAOPass extends GTAOPass {
+  private hidden: THREE.Object3D[] = [];
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget, deltaTime: number, maskActive: boolean) {
+    this.scene.traverseVisible((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if ((o as THREE.Mesh).isMesh && m && !Array.isArray(m) && m.transparent) this.hidden.push(o);
+    });
+    for (const o of this.hidden) o.visible = false;
+    super.render(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+    for (const o of this.hidden) o.visible = true;
+    this.hidden.length = 0;
+  }
+}
+
 const FACING_ANGLE: Record<Color, number> = {
   red: Math.PI / 2,
   green: Math.PI,
@@ -85,6 +105,8 @@ export class Stage {
   /** Plateau et pions : pivote vers le joueur actif. */
   readonly boardRoot = new THREE.Group();
   quality: QualitySettings = TIERS.medium;
+  /** Effets du palier haut laissés actifs par l'utilisateur. */
+  private effects: EffectToggles = { ...ALL_EFFECTS };
   options: StageOptions = { cinematic: true, colorblind: false, resinPawns: false, flatMode: false };
   fx: StageFx | null = null;
   onQualityChange: (t: Tier) => void = () => {};
@@ -125,6 +147,7 @@ export class Stage {
   private bokeh: BokehPass | null = null;
   private vignette: ShaderPass | null = null;
   private bloom: UnrealBloomPass | null = null;
+  private gtao: SolidGTAOPass | null = null;
 
   private raf = 0;
   private lastFrame = 0;
@@ -270,11 +293,18 @@ export class Stage {
 
   // ---------------------------------------------------------------- qualité
 
+  /** Coupe ou rétablit les effets du palier haut (réglages). */
+  setEffects(e: EffectToggles) {
+    if (e.ao === this.effects.ao && e.smaa === this.effects.smaa && e.softShadows === this.effects.softShadows) return;
+    this.effects = { ...e };
+    this.applyQuality(this.quality.tier, true);
+  }
+
   applyQuality(tier: Tier, initial = false) {
     const prevTier = this.quality.tier;
-    const q = (this.quality = TIERS[tier]);
+    const q = (this.quality = withEffects(TIERS[tier], this.effects));
     this.pixelRatioScale = 1;
-    const shadowType = q.softShadows ? THREE.PCFShadowMap : THREE.BasicShadowMap;
+    const shadowType = q.shadows === 'soft' ? THREE.VSMShadowMap : q.shadows === 'pcf' ? THREE.PCFShadowMap : THREE.BasicShadowMap;
     if (this.renderer.shadowMap.type !== shadowType) {
       this.renderer.shadowMap.type = shadowType;
       this.scene.traverse((o) => {
@@ -311,8 +341,9 @@ export class Stage {
     this.bokeh = null;
     this.vignette = null;
     this.bloom = null;
+    this.gtao = null;
     const q = this.quality;
-    if (!q.vignette && !q.bloom && !q.dof) return;
+    if (!q.vignette && !q.bloom && !q.dof && !q.ao && !q.smaa) return;
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     const rt = new THREE.WebGLRenderTarget(Math.max(1, size.x), Math.max(1, size.y), {
       type: THREE.HalfFloatType,
@@ -320,6 +351,16 @@ export class Stage {
     });
     const composer = new EffectComposer(this.renderer, rt);
     composer.addPass(new RenderPass(this.scene, this.camera));
+    if (q.ao) {
+      // Unités de la scène : le cm. Rayon de l'ordre de la hauteur d'un pion, limité au plateau et à la piste.
+      const gtao = new SolidGTAOPass(this.scene, this.camera, size.x, size.y);
+      gtao.updateGtaoMaterial({ radius: 2.2, distanceExponent: 1.5, thickness: 1.5, scale: 1, samples: 12, distanceFallOff: 1 });
+      gtao.updatePdMaterial({ radius: 6, rings: 2, samples: 12 });
+      gtao.blendIntensity = 0.85;
+      gtao.setSceneClipBox(new THREE.Box3(new THREE.Vector3(-30, -1, -30), new THREE.Vector3(30, 12, DICE_TRAY.cz + DICE_TRAY.halfZ + 6)));
+      this.gtao = gtao;
+      composer.addPass(gtao);
+    }
     if (q.dof) {
       this.bokeh = new BokehPass(this.scene, this.camera, { focus: 60, aperture: 0.0006, maxblur: 0.008 });
       this.bokeh.enabled = false;
@@ -334,6 +375,8 @@ export class Stage {
       composer.addPass(this.vignette);
     }
     composer.addPass(new OutputPass());
+    // Le MSAA lisse les arêtes avant le rendu des tons ; le SMAA reprend celles des reflets très lumineux, après.
+    if (q.smaa) composer.addPass(new SMAAPass());
     this.composer = composer;
   }
 
@@ -343,9 +386,14 @@ export class Stage {
     light.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
     light.shadow.map?.dispose();
     light.shadow.map = null as unknown as THREE.WebGLRenderTarget;
-    light.shadow.bias = -0.0008;
-    light.shadow.normalBias = 0.12;
-    light.shadow.radius = q.softShadows ? 4 : 1;
+    // Décalage normal modéré : à 0,12 un filet de lumière passait sous l'arête du plateau et de la piste,
+    // à 0,02 l'acné réapparaît sous le plateau (café). Vérifié dans les trois ambiances.
+    light.shadow.bias = -0.0005;
+    light.shadow.normalBias = 0.04;
+    // VSM : pénombre floutée (rayon en texels de la carte d'ombre) ; PCF : petit rayon.
+    light.shadow.radius = q.shadows === 'soft' ? 9 : q.shadows === 'pcf' ? 4 : 1;
+    light.shadow.blurSamples = 16;
+    if (q.shadows === 'soft') light.shadow.bias = -0.0002;
     if (light instanceof THREE.DirectionalLight) {
       const c = light.shadow.camera;
       c.left = -34;
@@ -1169,6 +1217,18 @@ export class Stage {
       this.lastFrame = 0;
     }
   };
+
+  /** Appels de dessin et triangles d'une image complète (toutes passes, ombres comprises). */
+  measureFrame(): { calls: number; triangles: number } {
+    const info = this.renderer.info;
+    info.autoReset = false;
+    info.reset();
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderFrame();
+    const r = { calls: info.render.calls, triangles: info.render.triangles };
+    info.autoReset = true;
+    return r;
+  }
 
   renderFrame() {
     this.dirty = false;

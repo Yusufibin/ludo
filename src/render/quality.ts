@@ -1,6 +1,21 @@
 /** Paliers de qualité adaptatifs. */
 export type Tier = 'low' | 'medium' | 'high';
 
+/**
+ * Ombres : « hard » = une seule comparaison (BasicShadowMap), « pcf » = filtrage PCF à petit rayon,
+ * « soft » = ombres variance (VSM) floutées : pénombre large et douce, réservée au palier haut.
+ */
+export type ShadowKind = 'hard' | 'pcf' | 'soft';
+
+/** Effets du palier haut que l'utilisateur peut couper un par un (Réglages › Graphismes). */
+export interface EffectToggles {
+  ao: boolean;
+  smaa: boolean;
+  softShadows: boolean;
+}
+
+export const ALL_EFFECTS: EffectToggles = { ao: true, smaa: true, softShadows: true };
+
 export interface QualitySettings {
   tier: Tier;
   pixelRatio: number;
@@ -8,7 +23,11 @@ export interface QualitySettings {
   normalMaps: number;
   textureSize: number;
   shadowMapSize: number;
-  softShadows: boolean;
+  shadows: ShadowKind;
+  /** Occlusion ambiante dynamique en espace écran (GTAO). */
+  ao: boolean;
+  /** Anticrénelage SMAA après le rendu des tons (complète le MSAA, qui opère avant). */
+  smaa: boolean;
   contactShadows: boolean;
   vignette: boolean;
   bloom: boolean;
@@ -20,19 +39,29 @@ export interface QualitySettings {
 export const TIERS: Record<Tier, QualitySettings> = {
   low: {
     tier: 'low', pixelRatio: 1, boardTexture: 1024, normalMaps: 0, textureSize: 512, shadowMapSize: 1024,
-    softShadows: false, contactShadows: true, vignette: false, bloom: false, dof: false, fps: 30, transmission: false,
+    shadows: 'hard', ao: false, smaa: false, contactShadows: true, vignette: false, bloom: false, dof: false, fps: 30, transmission: false,
   },
   medium: {
     tier: 'medium', pixelRatio: 1.5, boardTexture: 2048, normalMaps: 1024, textureSize: 1024, shadowMapSize: 2048,
-    softShadows: true, contactShadows: true, vignette: true, bloom: false, dof: false, fps: 60, transmission: false,
+    shadows: 'pcf', ao: false, smaa: false, contactShadows: true, vignette: true, bloom: false, dof: false, fps: 60, transmission: false,
   },
   high: {
     tier: 'high', pixelRatio: 2, boardTexture: 4096, normalMaps: 2048, textureSize: 1024, shadowMapSize: 2048,
-    softShadows: true, contactShadows: true, vignette: true, bloom: true, dof: true, fps: 60, transmission: true,
+    shadows: 'soft', ao: true, smaa: true, contactShadows: true, vignette: true, bloom: true, dof: true, fps: 60, transmission: true,
   },
 };
 
 export const TIER_ORDER: Tier[] = ['low', 'medium', 'high'];
+
+/** Réglages effectifs : le palier fixe le plafond, l'utilisateur peut couper chaque effet. */
+export function withEffects(q: QualitySettings, e: EffectToggles): QualitySettings {
+  return {
+    ...q,
+    ao: q.ao && e.ao,
+    smaa: q.smaa && e.smaa,
+    shadows: q.shadows === 'soft' && !e.softShadows ? 'pcf' : q.shadows,
+  };
+}
 
 /**
  * Surveille le temps d'image pendant les animations. Si le téléphone chauffe et que

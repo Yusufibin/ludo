@@ -318,6 +318,10 @@ function SettingsScreen(p: { settings: Settings; onSettings: (s: Settings) => vo
           </select>
         </label>
         <Toggle label="Pions en résine translucide" value={s.resinPawns} onChange={(v) => set({ resinPawns: v })} />
+        <small class="note">Effets du palier haut (à couper si le téléphone chauffe) :</small>
+        <Toggle label="Occlusion dynamique" hint="Ombres douces au pied des pions et du dé" value={s.effects.ao} onChange={(v) => set({ effects: { ...s.effects, ao: v } })} />
+        <Toggle label="Ombres à pénombre large" value={s.effects.softShadows} onChange={(v) => set({ effects: { ...s.effects, softShadows: v } })} />
+        <Toggle label="Anticrénelage renforcé (SMAA)" hint="Lisse le bord des reflets" value={s.effects.smaa} onChange={(v) => set({ effects: { ...s.effects, smaa: v } })} />
       </div>
       <div class="group">
         <h3>Jeu</h3>
