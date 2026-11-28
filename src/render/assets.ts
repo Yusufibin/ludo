@@ -80,6 +80,11 @@ export function loadScans(): Promise<Scans> {
   });
 }
 
+/** Éclairage indirect précalculé dans Blender (table et feutre de la piste). */
+export function loadBakedLighting(): Promise<HTMLImageElement> {
+  return loadImage('ao_table');
+}
+
 export type TableKind = 'linen' | 'wood' | 'darkwood';
 const TABLE_FILES: Record<TableKind, { prefix: string; tileCm: number }> = {
   linen: { prefix: 'linen', tileCm: 38 },

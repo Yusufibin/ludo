@@ -17,7 +17,7 @@ import { gridPosition } from '../core/board';
 import type { Impact, ThrowResult } from '../physics/dice';
 import { Animator, ease } from './animator';
 import { AMBIANCES, AmbianceDef, AmbianceId, buildEnvironment, buildEnvironmentFromHDR, makeLamp } from './ambiance';
-import { dominantLight, loadHDR, loadScans, loadTable, Scans } from './assets';
+import { dominantLight, loadBakedLighting, loadHDR, loadScans, loadTable, Scans } from './assets';
 import { mulberry32 } from '../core/rng';
 import { ALL_EFFECTS, EffectToggles, FrameMonitor, QualitySettings, Tier, TIER_ORDER, TIERS, withEffects } from './quality';
 import {
@@ -34,6 +34,8 @@ import {
   applyTableScan,
   applyTrayScans,
   makeTableStain,
+  applyBakedAO,
+  makeBakedAO,
 } from './objects';
 import { makeContactShadow, makeHalo, makeMotif, makePawnClearcoat, PIGMENTS } from './textures';
 
@@ -126,6 +128,9 @@ export class Stage {
   private scans: Scans | null = null;
   private realAssets = false;
   private stain: THREE.Mesh | null = null;
+  /** Éclairage indirect précalculé (Blender), partagé par la table et le feutre de la piste. */
+  private bakedAO: THREE.DataTexture | null = null;
+  private bakedAOImage: HTMLImageElement | null = null;
   private pawnClearcoat: THREE.Texture | null = null;
   /** Petites différences d'un pion à l'autre (tournage à la main) : échelle, orientation, teinte, décalage. */
   private pawnJitter = new Map<string, { sx: number; sy: number; yaw: THREE.Quaternion; dx: number; dz: number; tint: number }>();
@@ -242,6 +247,12 @@ export class Stage {
     } catch (e) {
       console.warn('Textures scannées indisponibles : bois procéduraux conservés.', e);
     }
+    try {
+      this.bakedAOImage = await loadBakedLighting();
+      this.applyBakedLighting();
+    } catch (e) {
+      console.warn('Éclairage précalculé indisponible : occlusion peinte conservée.', e);
+    }
     await this.applyAmbianceAssets(this.ambianceId);
   }
 
@@ -291,6 +302,19 @@ export class Stage {
     this.requestRender();
   }
 
+  /** (Re)crée la texture d'éclairage précalculé à la taille du palier et la pose. */
+  private applyBakedLighting() {
+    if (!this.bakedAOImage) return;
+    const size = this.quality.tier === 'low' ? 512 : 1024;
+    if (!this.bakedAO || this.bakedAO.image.width !== size) {
+      const prev = this.bakedAO;
+      this.bakedAO = makeBakedAO(this.bakedAOImage, size);
+      prev?.dispose();
+    }
+    applyBakedAO(this.table, this.tray, this.bakedAO);
+    this.requestRender();
+  }
+
   // ---------------------------------------------------------------- qualité
 
   /** Coupe ou rétablit les effets du palier haut (réglages). */
@@ -319,6 +343,7 @@ export class Stage {
     if (!initial && prevTier !== tier) {
       this.upgradeTextures();
       this.rebuildPawnMaterials();
+      this.applyBakedLighting();
     }
     this.onQualityChange(tier);
     this.requestRender();
@@ -492,10 +517,10 @@ export class Stage {
       const m = this.table.material as THREE.MeshPhysicalMaterial;
       m.map?.dispose();
       m.normalMap?.dispose();
-      m.aoMap?.dispose();
+      if (m.aoMap !== this.bakedAO) m.aoMap?.dispose();
       m.dispose();
     }
-    this.table = makeTable(def.table, initial ? 512 : this.quality.textureSize);
+    this.table = makeTable(def.table, initial ? 512 : this.quality.textureSize, this.bakedAO);
     this.table.visible = !this.xrActive;
     this.world.add(this.table);
     // Auréole d'un verre sur les tables en bois.

@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BOARD_SIZE, BOARD_THICKNESS, DICE_TRAY, PAWN_HEIGHT, PAWN_RADIUS } from '../core/layout';
+import { BOARD_EDGE_RADIUS, BOARD_SIZE, BOARD_THICKNESS, DICE_TRAY, PAWN_HEIGHT, PAWN_RADIUS, TABLE_EXTENT, TRAY_EDGE_RADIUS, TRAY_WALL } from '../core/layout';
 import { Color } from '../core/types';
 import { DIE_SIZE } from '../physics/constants';
 import {
@@ -19,13 +19,65 @@ import {
   makeRingStain,
   clearcoatDetail,
   toTexture,
+  makeCanvas,
 } from './textures';
 import { imageTexture, Scans, TableScan } from './assets';
 
-export const TABLE_EXTENT = 240;
+export { TABLE_EXTENT };
 export const PAWN_TOP_RADIUS = 0.3;
 
-export function makeTable(kind: 'linen' | 'wood' | 'darkwood', texSize: number): THREE.Mesh {
+/**
+ * Éclairage indirect précalculé dans Blender (scripts/assets/bake_lighting.py) : part de la lumière
+ * d'environnement qui atteint la table et le feutre de la piste. Une seule composante (R8) :
+ * en 1024 px, la même mémoire graphique que l'ancienne occlusion peinte en 512 px RGBA.
+ * L'image a sa ligne 0 au fond de la table (z = -extent/2) ; la texture, au premier plan (v = 0).
+ */
+export function makeBakedAO(img: CanvasImageSource, size: number): THREE.DataTexture {
+  const [c, ctx] = makeCanvas(size);
+  ctx.drawImage(img, 0, 0, size, size);
+  const rgba = ctx.getImageData(0, 0, size, size).data;
+  const r = new Uint8Array(size * size);
+  for (let y = 0; y < size; y++) {
+    const src = (size - 1 - y) * size * 4;
+    for (let x = 0; x < size; x++) r[y * size + x] = rgba[src + x * 4];
+  }
+  c.width = c.height = 0;
+  const t = new THREE.DataTexture(r, size, size, THREE.RedFormat, THREE.UnsignedByteType);
+  t.generateMipmaps = true;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Coordonnées dans la texture d'éclairage de la table (repère monde, xz → uv), pour le canal uv1. */
+function tableUV1(geo: THREE.BufferGeometry, offsetX: number, offsetZ: number) {
+  const p = geo.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    uv[i * 2] = (p.getX(i) + offsetX + TABLE_EXTENT / 2) / TABLE_EXTENT;
+    uv[i * 2 + 1] = (TABLE_EXTENT / 2 - (p.getZ(i) + offsetZ)) / TABLE_EXTENT;
+  }
+  geo.setAttribute('uv1', new THREE.BufferAttribute(uv, 2));
+}
+
+/** Pose l'éclairage précalculé sur la table et sur le feutre de la piste (même texture). */
+export function applyBakedAO(table: THREE.Mesh | null, tray: THREE.Group, ao: THREE.Texture) {
+  if (table) {
+    const m = table.material as THREE.MeshPhysicalMaterial;
+    if (m.aoMap !== ao) m.aoMap?.dispose();
+    m.aoMap = ao;
+    m.needsUpdate = true;
+  }
+  const floor = tray.children[1] as THREE.Mesh;
+  const fm = floor.material as THREE.MeshPhysicalMaterial;
+  fm.aoMap = ao;
+  fm.aoMap.channel = 1;
+  fm.aoMapIntensity = 1;
+  fm.needsUpdate = true;
+}
+
+export function makeTable(kind: 'linen' | 'wood' | 'darkwood', texSize: number, bakedAO: THREE.Texture | null = null): THREE.Mesh {
   const geo = new THREE.PlaneGeometry(TABLE_EXTENT, TABLE_EXTENT);
   geo.rotateX(-Math.PI / 2);
   geo.setAttribute('uv1', geo.attributes.uv.clone());
@@ -36,10 +88,13 @@ export function makeTable(kind: 'linen' | 'wood' | 'darkwood', texSize: number):
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(rep, rep);
   }
-  const ao = makeTableAO(512, TABLE_EXTENT, [
-    { x: 0, z: 0, w: BOARD_SIZE, d: BOARD_SIZE },
-    { x: DICE_TRAY.cx, z: DICE_TRAY.cz, w: DICE_TRAY.halfX * 2 + 3, d: DICE_TRAY.halfZ * 2 + 3 },
-  ]);
+  // Occlusion peinte en attendant l'éclairage précalculé (premier écran, hors ligne).
+  const ao =
+    bakedAO ??
+    makeTableAO(512, TABLE_EXTENT, [
+      { x: 0, z: 0, w: BOARD_SIZE, d: BOARD_SIZE },
+      { x: DICE_TRAY.cx, z: DICE_TRAY.cz, w: DICE_TRAY.halfX * 2 + 3, d: DICE_TRAY.halfZ * 2 + 3 },
+    ]);
   ao.channel = 1;
   const mat = new THREE.MeshPhysicalMaterial({
     map: maps.map,
@@ -113,7 +168,7 @@ export function makeBoard(initialSize: number, normalSize: number): BoardObjects
     clearcoat: 0.8,
     clearcoatRoughness: 0.12,
   });
-  const body = new THREE.Mesh(new RoundedBoxGeometry(BOARD_SIZE, BOARD_THICKNESS, BOARD_SIZE, 3, 0.45), bodyMat);
+  const body = new THREE.Mesh(new RoundedBoxGeometry(BOARD_SIZE, BOARD_THICKNESS, BOARD_SIZE, 3, BOARD_EDGE_RADIUS), bodyMat);
   body.position.y = BOARD_THICKNESS / 2;
   body.castShadow = true;
   body.receiveShadow = true;
@@ -207,11 +262,11 @@ export function applyTrayScans(tray: THREE.Group, scans: Scans) {
 export function makeTray(texSize: number): THREE.Group {
   const g = new THREE.Group();
   const t = DICE_TRAY;
-  const wall = 1.2;
+  const wall = TRAY_WALL;
   const h = t.wallHeight + t.floorY;
   const parts: THREE.BufferGeometry[] = [];
   const add = (w: number, d: number, x: number, z: number) => {
-    const b = new RoundedBoxGeometry(w, h, d, 2, 0.35);
+    const b = new RoundedBoxGeometry(w, h, d, 2, TRAY_EDGE_RADIUS);
     b.translate(x, h / 2, z);
     parts.push(b);
   };
@@ -245,6 +300,7 @@ export function makeTray(texSize: number): THREE.Group {
     }),
   );
   floor.position.set(t.cx, t.floorY, t.cz);
+  tableUV1(floorGeo, t.cx, t.cz);
   floor.receiveShadow = true;
   const base = new THREE.Mesh(new THREE.BoxGeometry(t.halfX * 2, t.floorY, t.halfZ * 2), frame.material);
   base.position.set(t.cx, t.floorY / 2 - 0.01, t.cz);
