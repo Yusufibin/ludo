@@ -1,0 +1,25 @@
+import { createRequire } from 'node:module';
+const { chromium, devices } = createRequire(import.meta.url)('playwright');
+const out = process.argv[2];
+const amb = process.argv[3] || 'salon';
+const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+await ctx.addInitScript((a) => localStorage.setItem('ludo3d.settings', JSON.stringify({ ambiance: a, detectedTier: 'high' })), amb);
+const page = await ctx.newPage();
+page.on('pageerror', (e) => console.log('ERR', e.message));
+await page.goto('http://localhost:4173/?debug&q=high');
+await page.waitForSelector('body.ready', { state: 'attached' });
+await page.evaluate(() => {
+  const { game } = window.ludo;
+  const h = (c) => ({ color: c, name: c, kind: 'human' });
+  game.start({ players: [h('red'), h('blue')], pawnsPerPlayer: 4, rules: { exitValues: [6], threeSixesLoseTurn: true, mandatoryCapture: false, extraTurnOnCapture: true, extraTurnOnSix: true, exactFinish: true, skillMode: false, playToEnd: false } }, 'local');
+  const s = game.state;
+  s.pawns.blue = [0, 3, 3, -1];
+  s.pawns.red = [-1, -1, 10, 12];
+  window.ludo.stage.syncPawns(s);
+});
+await page.waitForTimeout(12000);
+await page.evaluate(() => { const st = window.ludo.stage; st.adjustCamera(2.3, 0); });
+await page.waitForTimeout(3000);
+await page.screenshot({ path: `${out}/close-${amb}.png` });
+await browser.close();
